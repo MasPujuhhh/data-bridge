@@ -1,0 +1,81 @@
+export type DataBridgeErrorCode =
+  | 'CONFIGURATION_ERROR'
+  | 'UNSUPPORTED_ENGINE'
+  | 'CONNECTION_ERROR'
+  | 'QUERY_TIMEOUT'
+  | 'SCHEMA_INSPECTION_ERROR'
+  | 'INVALID_IDENTIFIER'
+  | 'ADAPTER_NOT_CONNECTED';
+
+export class DataBridgeError extends Error {
+  public readonly code: DataBridgeErrorCode;
+  public readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: DataBridgeErrorCode,
+    message: string,
+    options?: { cause?: unknown; details?: Record<string, unknown> },
+  ) {
+    super(message, { cause: options?.cause });
+    this.name = new.target.name;
+    this.code = code;
+    this.details = options?.details;
+  }
+}
+
+export class ConfigurationError extends DataBridgeError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super('CONFIGURATION_ERROR', message, { details });
+  }
+}
+
+export class UnsupportedEngineError extends DataBridgeError {
+  constructor(engine: string) {
+    super('UNSUPPORTED_ENGINE', `Unsupported database engine: "${engine}"`, {
+      details: { engine },
+    });
+  }
+}
+
+export class ConnectionError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('CONNECTION_ERROR', message, options);
+  }
+}
+
+export class SchemaInspectionError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('SCHEMA_INSPECTION_ERROR', message, options);
+  }
+}
+
+export class InvalidIdentifierError extends DataBridgeError {
+  constructor(identifier: string, reason: string) {
+    super('INVALID_IDENTIFIER', `Invalid SQL identifier: ${reason}`, {
+      details: { length: identifier.length },
+    });
+  }
+}
+
+/**
+ * Redacts known secret values (such as database passwords) from error messages
+ * before surfacing or logging them.
+ */
+export function sanitizeErrorMessage(
+  message: string,
+  secrets: readonly (string | undefined | null)[] = [],
+): string {
+  let sanitized = message;
+  for (const secret of secrets) {
+    if (secret && secret.length > 0) {
+      sanitized = sanitized.split(secret).join('[REDACTED]');
+    }
+  }
+  // Also redact password portions in URI-style error messages (protocol://user:pass@host),
+  // handling passwords that themselves contain '@'.
+  sanitized = sanitized.replace(
+    /(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/]+:)([^\s/]+)(@[^@\s/]+)/g,
+    '$1[REDACTED]$3',
+  );
+  return sanitized;
+}

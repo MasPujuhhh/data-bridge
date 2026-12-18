@@ -1,0 +1,43 @@
+services:
+  # Application metadata PostgreSQL (Control Plane - future sprints) & test source/target DB
+  postgres-source:
+    image: postgres:16-alpine
+    container_name: databridge-pg-source
+    environment:
+      POSTGRES_USER: databridge
+      POSTGRES_PASSWORD: databridge_dev_password
+      POSTGRES_DB: databridge_source
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U databridge -d databridge_source"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mysql-source:
+    image: mysql:8.4
+    container_name: databridge-mysql-source
+    environment:
+      MYSQL_ROOT_PASSWORD: databridge_root_password
+      MYSQL_USER: databridge
+      MYSQL_PASSWORD: databridge_dev_password
+      MYSQL_DATABASE: databridge_source
+    ports:
+      - "3307:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "databridge", "-pdatabridge_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    container_name: databridge-redis
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
