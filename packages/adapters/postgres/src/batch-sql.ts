@@ -1,7 +1,9 @@
 import {
   BatchIoError,
   MAX_MIGRATION_BATCH_SIZE,
+  type BatchLookupRequest,
   type BatchReadRequest,
+  type BatchUpdateRequest,
   type BatchWriteRequest,
   type RowRecord,
 } from '@databridge/contracts';
@@ -119,6 +121,90 @@ export function buildPgWriteBatchChunks(
 
     queries.push({
       sql: `INSERT INTO ${qualified} (${quotedCols}) VALUES ${valueTuples.join(', ')}`,
+      params,
+    });
+  }
+
+  return queries;
+}
+
+export function buildPgLookupByKeysChunks(
+  request: BatchLookupRequest,
+  maxParamsPerStatement: number = PG_MAX_PARAMS_PER_STATEMENT,
+): BuiltQuery[] {
+  if (request.selectColumns.length === 0) {
+    throw new BatchIoError('BatchLookupRequest.selectColumns must not be empty.');
+  }
+  if (request.matchColumns.length === 0) {
+    throw new BatchIoError('BatchLookupRequest.matchColumns must not be empty.');
+  }
+  if (request.keyTuples.length === 0) {
+    return [];
+  }
+
+  const qualified = `${quotePgIdentifier(request.schema)}.${quotePgIdentifier(request.table)}`;
+  const selectSql = request.selectColumns.map(quotePgIdentifier).join(', ');
+  const maxTuplesPerChunk = Math.max(
+    1,
+    Math.floor(maxParamsPerStatement / request.matchColumns.length),
+  );
+  const queries: BuiltQuery[] = [];
+
+  for (let start = 0; start < request.keyTuples.length; start += maxTuplesPerChunk) {
+    const chunk = request.keyTuples.slice(start, start + maxTuplesPerChunk);
+    const params: unknown[] = [];
+
+    if (request.matchColumns.length === 1) {
+      const placeholders = chunk.map((tuple) => {
+        params.push(tuple[0] ?? null);
+        return `$${params.length}`;
+      });
+      queries.push({
+        sql: `SELECT ${selectSql} FROM ${qualified} WHERE ${quotePgIdentifier(request.matchColumns[0]!)} IN (${placeholders.join(', ')})`,
+        params,
+      });
+    } else {
+      const leftCols = request.matchColumns.map(quotePgIdentifier).join(', ');
+      const tuplePlaceholders = chunk.map((tuple) => {
+        const inner = request.matchColumns.map((_, idx) => {
+          params.push(tuple[idx] ?? null);
+          return `$${params.length}`;
+        });
+        return `(${inner.join(', ')})`;
+      });
+      queries.push({
+        sql: `SELECT ${selectSql} FROM ${qualified} WHERE (${leftCols}) IN (${tuplePlaceholders.join(', ')})`,
+        params,
+      });
+    }
+  }
+
+  return queries;
+}
+
+export function buildPgUpdateBatchQueries(request: BatchUpdateRequest): BuiltQuery[] {
+  if (request.keyColumns.length === 0) {
+    throw new BatchIoError('BatchUpdateRequest.keyColumns must not be empty.');
+  }
+  const qualified = `${quotePgIdentifier(request.schema)}.${quotePgIdentifier(request.table)}`;
+  const queries: BuiltQuery[] = [];
+
+  for (const item of request.updates) {
+    const setEntries = Object.entries(item.setValues);
+    if (setEntries.length === 0) continue;
+
+    const params: unknown[] = [];
+    const setClauses = setEntries.map(([col, val]) => {
+      params.push(val ?? null);
+      return `${quotePgIdentifier(col)} = $${params.length}`;
+    });
+    const whereClauses = request.keyColumns.map((keyCol) => {
+      params.push(item.keyValues[keyCol] ?? null);
+      return `${quotePgIdentifier(keyCol)} = $${params.length}`;
+    });
+
+    queries.push({
+      sql: `UPDATE ${qualified} SET ${setClauses.join(', ')} WHERE ${whereClauses.join(' AND ')}`,
       params,
     });
   }

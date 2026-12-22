@@ -62,6 +62,8 @@ function createMultiTableAdapter(dataByTable: Record<string, readonly RowRecord[
       writtenByTable[req.table] = bucket;
       return { rowsWritten: req.rows.length };
     }),
+    findExistingByKeys: vi.fn(async () => []),
+    updateBatch: vi.fn(async () => ({ rowsUpdated: 0 })),
   };
 
   return { adapter, writtenByTable };

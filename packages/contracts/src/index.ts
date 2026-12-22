@@ -5,3 +5,5 @@ export * from './errors.js';
 export * from './mapping.js';
 export * from './migration.js';
 export * from './identity.js';
+export * from './merge.js';
+export * from './production.js';

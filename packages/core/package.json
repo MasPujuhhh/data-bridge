@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@databridge/contracts": "workspace:*",
+    "@databridge/merge-engine": "workspace:*",
     "@databridge/transformers": "workspace:*"
   },
   "devDependencies": {

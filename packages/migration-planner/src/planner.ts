@@ -15,6 +15,7 @@ import {
   type TableMigrationStep,
   type TableSchema,
 } from '@databridge/contracts';
+import { validateMergePolicy } from '@databridge/merge-engine';
 import { indexTables, previewSchemaMapping, qualifiedTableName } from '@databridge/schema-engine';
 import { buildDependencyGraph } from './dependency-graph.js';
 
@@ -212,12 +213,28 @@ export function buildMigrationPlan(
       }
     }
 
+    const mergePolicy = tableRule.mergePolicy;
+    if (mergePolicy) {
+      const mergeIssues = validateMergePolicy(tgtTable, mergePolicy);
+      for (const issue of mergeIssues) {
+        if (issue.severity === 'error') {
+          blockingErrors.push(issue);
+        } else if (issue.severity === 'warning') {
+          warnings.push(issue);
+          stepWarnings.push(issue.message);
+        }
+      }
+    }
+
+    const hasActiveMerge = Boolean(mergePolicy && mergePolicy.strategy !== 'none');
+
     const primaryKeyMapping: PrimaryKeyMappingSpec | undefined =
       sourcePkColumns.length > 0 && targetPkColumns.length === sourcePkColumns.length
         ? {
             sourcePkColumns,
             targetPkColumns,
-            registerMapping: pkIsTransformed || referencedParentTables.has(srcKey),
+            registerMapping:
+              pkIsTransformed || referencedParentTables.has(srcKey) || hasActiveMerge,
           }
         : undefined;
 
@@ -258,6 +275,10 @@ export function buildMigrationPlan(
       targetColumnSchemas,
       ...(primaryKeyMapping ? { primaryKeyMapping } : {}),
       ...(foreignKeyResolutions.length > 0 ? { foreignKeyResolutions } : {}),
+      ...(mergePolicy ? { mergePolicy } : {}),
+      ...(tgtTable.primaryKey?.columns.length
+        ? { targetPkColumns: [...tgtTable.primaryKey.columns] }
+        : {}),
       estimatedRowCount: srcTable.estimatedRowCount ?? null,
       warnings: stepWarnings,
     });

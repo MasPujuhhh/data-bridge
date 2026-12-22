@@ -1,3 +1,4 @@
+import type { TableMergePolicy } from './merge.js';
 import type { NormalizedDataType } from './schema.js';
 
 export type TransformationType =
@@ -39,6 +40,7 @@ export interface TableMappingRule {
   readonly targetTable: string;
   readonly ignore?: boolean;
   readonly ignoredSourceColumns?: readonly string[];
+  readonly mergePolicy?: TableMergePolicy;
   readonly columnMappings: readonly ColumnMappingRule[];
 }
 

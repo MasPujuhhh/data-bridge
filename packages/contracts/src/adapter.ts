@@ -4,6 +4,11 @@ import type {
   DatabaseEngine,
 } from './database.js';
 import type {
+  BatchLookupRequest,
+  BatchUpdateRequest,
+  BatchUpdateResult,
+} from './merge.js';
+import type {
   BatchReadRequest,
   BatchReadResult,
   BatchWriteRequest,
@@ -26,6 +31,8 @@ export interface DatabaseAdapter {
   countRows(schema: string, table: string): Promise<number>;
   readBatch(request: BatchReadRequest): Promise<BatchReadResult>;
   writeBatch(request: BatchWriteRequest): Promise<BatchWriteResult>;
+  findExistingByKeys(request: BatchLookupRequest): Promise<Record<string, unknown>[]>;
+  updateBatch(request: BatchUpdateRequest): Promise<BatchUpdateResult>;
 }
 
 export interface AdapterFactory {

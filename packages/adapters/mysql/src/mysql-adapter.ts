@@ -15,8 +15,11 @@ import {
   sanitizeErrorMessage,
   type AdapterFactory,
   type BatchCursor,
+  type BatchLookupRequest,
   type BatchReadRequest,
   type BatchReadResult,
+  type BatchUpdateRequest,
+  type BatchUpdateResult,
   type BatchWriteRequest,
   type BatchWriteResult,
   type ConnectionTestResult,
@@ -28,7 +31,9 @@ import {
 } from '@databridge/contracts';
 import {
   buildMySqlCountRowsSql,
+  buildMySqlLookupByKeysChunks,
   buildMySqlReadBatchSql,
+  buildMySqlUpdateBatchQueries,
   buildMySqlWriteBatchChunks,
 } from './batch-sql.js';
 import {
@@ -203,6 +208,62 @@ export class MySqlAdapter implements DatabaseAdapter {
       const rawMessage = error instanceof Error ? error.message : String(error);
       throw new BatchIoError(
         `Failed to write batch to ${this.engine} table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      connection.release();
+    }
+  }
+
+  public async findExistingByKeys(request: BatchLookupRequest): Promise<RowRecord[]> {
+    this.ensurePool();
+    if (request.keyTuples.length === 0) {
+      return [];
+    }
+    try {
+      const chunks = buildMySqlLookupByKeysChunks(request);
+      const allRows: RowRecord[] = [];
+      for (const chunk of chunks) {
+        const rows = await this.executeReadOnlyQuery<RowRecord>(chunk.sql, chunk.params);
+        allRows.push(...rows);
+      }
+      return allRows;
+    } catch (error) {
+      if (error instanceof BatchIoError) throw error;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to lookup existing keys on ${this.engine} table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async updateBatch(request: BatchUpdateRequest): Promise<BatchUpdateResult> {
+    const pool = this.ensurePool();
+    const queries = buildMySqlUpdateBatchQueries(request);
+    if (queries.length === 0) {
+      return { rowsUpdated: 0 };
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      let totalUpdated = 0;
+      for (const q of queries) {
+        const [header] = await connection.query<ResultSetHeader>({
+          sql: q.sql,
+          values: [...q.params],
+          timeout: this.queryTimeoutMs,
+        });
+        totalUpdated += header.affectedRows ?? 0;
+      }
+      await connection.commit();
+      return { rowsUpdated: totalUpdated };
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to update batch on ${this.engine} table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
         { cause: error },
       );
     } finally {

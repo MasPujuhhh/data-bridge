@@ -1,7 +1,9 @@
 import {
   BatchIoError,
   MAX_MIGRATION_BATCH_SIZE,
+  type BatchLookupRequest,
   type BatchReadRequest,
+  type BatchUpdateRequest,
   type BatchWriteRequest,
   type RowRecord,
 } from '@databridge/contracts';
@@ -124,6 +126,90 @@ export function buildMySqlWriteBatchChunks(
 
     queries.push({
       sql: `INSERT INTO ${qualified} (${quotedCols}) VALUES ${valueTuples.join(', ')}`,
+      params,
+    });
+  }
+
+  return queries;
+}
+
+export function buildMySqlLookupByKeysChunks(
+  request: BatchLookupRequest,
+  maxParamsPerStatement: number = MYSQL_MAX_PARAMS_PER_STATEMENT,
+): BuiltMySqlQuery[] {
+  if (request.selectColumns.length === 0) {
+    throw new BatchIoError('BatchLookupRequest.selectColumns must not be empty.');
+  }
+  if (request.matchColumns.length === 0) {
+    throw new BatchIoError('BatchLookupRequest.matchColumns must not be empty.');
+  }
+  if (request.keyTuples.length === 0) {
+    return [];
+  }
+
+  const qualified = `${quoteMySqlIdentifier(request.schema)}.${quoteMySqlIdentifier(request.table)}`;
+  const selectSql = request.selectColumns.map(quoteMySqlIdentifier).join(', ');
+  const maxTuplesPerChunk = Math.max(
+    1,
+    Math.floor(maxParamsPerStatement / request.matchColumns.length),
+  );
+  const queries: BuiltMySqlQuery[] = [];
+
+  for (let start = 0; start < request.keyTuples.length; start += maxTuplesPerChunk) {
+    const chunk = request.keyTuples.slice(start, start + maxTuplesPerChunk);
+    const params: unknown[] = [];
+
+    if (request.matchColumns.length === 1) {
+      const placeholders = chunk.map((tuple) => {
+        params.push(tuple[0] ?? null);
+        return '?';
+      });
+      queries.push({
+        sql: `SELECT ${selectSql} FROM ${qualified} WHERE ${quoteMySqlIdentifier(request.matchColumns[0]!)} IN (${placeholders.join(', ')})`,
+        params,
+      });
+    } else {
+      const leftCols = request.matchColumns.map(quoteMySqlIdentifier).join(', ');
+      const tuplePlaceholders = chunk.map((tuple) => {
+        const inner = request.matchColumns.map((_, idx) => {
+          params.push(tuple[idx] ?? null);
+          return '?';
+        });
+        return `(${inner.join(', ')})`;
+      });
+      queries.push({
+        sql: `SELECT ${selectSql} FROM ${qualified} WHERE (${leftCols}) IN (${tuplePlaceholders.join(', ')})`,
+        params,
+      });
+    }
+  }
+
+  return queries;
+}
+
+export function buildMySqlUpdateBatchQueries(request: BatchUpdateRequest): BuiltMySqlQuery[] {
+  if (request.keyColumns.length === 0) {
+    throw new BatchIoError('BatchUpdateRequest.keyColumns must not be empty.');
+  }
+  const qualified = `${quoteMySqlIdentifier(request.schema)}.${quoteMySqlIdentifier(request.table)}`;
+  const queries: BuiltMySqlQuery[] = [];
+
+  for (const item of request.updates) {
+    const setEntries = Object.entries(item.setValues);
+    if (setEntries.length === 0) continue;
+
+    const params: unknown[] = [];
+    const setClauses = setEntries.map(([col, val]) => {
+      params.push(val ?? null);
+      return `${quoteMySqlIdentifier(col)} = ?`;
+    });
+    const whereClauses = request.keyColumns.map((keyCol) => {
+      params.push(item.keyValues[keyCol] ?? null);
+      return `${quoteMySqlIdentifier(keyCol)} = ?`;
+    });
+
+    queries.push({
+      sql: `UPDATE ${qualified} SET ${setClauses.join(', ')} WHERE ${whereClauses.join(' AND ')}`,
       params,
     });
   }

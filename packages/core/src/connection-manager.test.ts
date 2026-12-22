@@ -59,6 +59,8 @@ function createFakeAdapter(overrides: Partial<DatabaseAdapter> = {}): DatabaseAd
     countRows: vi.fn(async () => 0),
     readBatch: vi.fn(async () => ({ rows: [], nextCursor: null, hasMore: false })),
     writeBatch: vi.fn(async () => ({ rowsWritten: 0 })),
+    findExistingByKeys: vi.fn(async () => []),
+    updateBatch: vi.fn(async () => ({ rowsUpdated: 0 })),
     ...overrides,
   };
 }

@@ -9,8 +9,11 @@ import {
   sanitizeErrorMessage,
   type AdapterFactory,
   type BatchCursor,
+  type BatchLookupRequest,
   type BatchReadRequest,
   type BatchReadResult,
+  type BatchUpdateRequest,
+  type BatchUpdateResult,
   type BatchWriteRequest,
   type BatchWriteResult,
   type ConnectionTestResult,
@@ -22,7 +25,9 @@ import {
 } from '@databridge/contracts';
 import {
   buildPgCountRowsSql,
+  buildPgLookupByKeysChunks,
   buildPgReadBatchSql,
+  buildPgUpdateBatchQueries,
   buildPgWriteBatchChunks,
 } from './batch-sql.js';
 import {
@@ -319,6 +324,58 @@ export class PostgresAdapter implements DatabaseAdapter {
       const rawMessage = error instanceof Error ? error.message : String(error);
       throw new BatchIoError(
         `Failed to write batch to PostgreSQL table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      client.release();
+    }
+  }
+
+  public async findExistingByKeys(request: BatchLookupRequest): Promise<RowRecord[]> {
+    const pool = this.ensurePool();
+    if (request.keyTuples.length === 0) {
+      return [];
+    }
+    try {
+      const chunks = buildPgLookupByKeysChunks(request);
+      const allRows: RowRecord[] = [];
+      for (const chunk of chunks) {
+        const res = await pool.query<RowRecord>(chunk.sql, [...chunk.params]);
+        allRows.push(...res.rows);
+      }
+      return allRows;
+    } catch (error) {
+      if (error instanceof BatchIoError) throw error;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to lookup existing keys on PostgreSQL table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async updateBatch(request: BatchUpdateRequest): Promise<BatchUpdateResult> {
+    const pool = this.ensurePool();
+    const queries = buildPgUpdateBatchQueries(request);
+    if (queries.length === 0) {
+      return { rowsUpdated: 0 };
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let totalUpdated = 0;
+      for (const q of queries) {
+        const res = await client.query(q.sql, [...q.params]);
+        totalUpdated += res.rowCount ?? 0;
+      }
+      await client.query('COMMIT');
+      return { rowsUpdated: totalUpdated };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to update batch on PostgreSQL table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
         { cause: error },
       );
     } finally {

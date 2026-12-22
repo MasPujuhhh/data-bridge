@@ -2,7 +2,9 @@ export { PostgresAdapter, PostgresAdapterFactory } from './postgres-adapter.js';
 export {
   PG_MAX_PARAMS_PER_STATEMENT,
   buildPgCountRowsSql,
+  buildPgLookupByKeysChunks,
   buildPgReadBatchSql,
+  buildPgUpdateBatchQueries,
   buildPgWriteBatchChunks,
   type BuiltQuery,
 } from './batch-sql.js';

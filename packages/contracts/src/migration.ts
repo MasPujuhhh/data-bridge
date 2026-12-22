@@ -5,6 +5,8 @@ import type {
   PrimaryKeyMappingSpec,
 } from './identity.js';
 import type { ColumnMappingRule, MappingIssue } from './mapping.js';
+import type { TableMergePolicy } from './merge.js';
+import type { BatchRetryOptions, CheckpointStore } from './production.js';
 import type { ColumnSchema } from './schema.js';
 
 export type RowRecord = Record<string, unknown>;
@@ -73,6 +75,8 @@ export interface TableMigrationStep {
   readonly targetColumnSchemas: Readonly<Record<string, ColumnSchema>>;
   readonly primaryKeyMapping?: PrimaryKeyMappingSpec;
   readonly foreignKeyResolutions?: readonly ForeignKeyResolutionRule[];
+  readonly mergePolicy?: TableMergePolicy;
+  readonly targetPkColumns?: readonly string[];
   readonly estimatedRowCount: number | null;
   readonly warnings: readonly string[];
 }
@@ -107,6 +111,10 @@ export interface TableExecutionResult {
   readonly rowsRead: number;
   readonly rowsTransformed: number;
   readonly rowsWritten: number;
+  readonly rowsInserted?: number;
+  readonly rowsMatched?: number;
+  readonly rowsUpdated?: number;
+  readonly rowsSkipped?: number;
   readonly rowsWouldWrite: number;
   readonly rowsFailed: number;
   readonly durationMs: number;
@@ -133,6 +141,12 @@ export interface MigrationExecutionOptions {
   readonly dryRunSampleSize?: number;
   /** Durable ID Mapping Registry required for PK identity transformations and FK resolution in execute mode. */
   readonly idMappingRegistry?: IdMappingRegistry;
+  /** Optional durable CheckpointStore for saving batch progress and resuming interrupted migrations. */
+  readonly checkpointStore?: CheckpointStore;
+  /** Resume from saved checkpoints in `checkpointStore` when `true`. */
+  readonly resume?: boolean;
+  /** Retry policy for transient batch I/O failures. */
+  readonly batchRetry?: BatchRetryOptions;
   readonly signal?: AbortSignal;
   readonly onProgress?: (event: MigrationProgressEvent) => void;
 }
@@ -141,6 +155,10 @@ export interface MigrationExecutionTotals {
   readonly rowsRead: number;
   readonly rowsTransformed: number;
   readonly rowsWritten: number;
+  readonly rowsInserted?: number;
+  readonly rowsMatched?: number;
+  readonly rowsUpdated?: number;
+  readonly rowsSkipped?: number;
   readonly rowsWouldWrite: number;
   readonly rowsFailed: number;
 }

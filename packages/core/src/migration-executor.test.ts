@@ -59,6 +59,8 @@ function createMemoryAdapter(sourceRows: readonly RowRecord[]): {
       writtenBatches.push([...req.rows]);
       return { rowsWritten: req.rows.length };
     }),
+    findExistingByKeys: vi.fn(async () => []),
+    updateBatch: vi.fn(async () => ({ rowsUpdated: 0 })),
   };
 
   return { adapter, writtenBatches };
@@ -181,7 +183,7 @@ describe('MigrationExecutor', () => {
 
     expect(result.status).toBe('completed');
     expect(result.mode).toBe('dry-run');
-    expect(result.totals).toEqual({
+    expect(result.totals).toMatchObject({
       rowsRead: 3,
       rowsTransformed: 3,
       rowsWritten: 0,

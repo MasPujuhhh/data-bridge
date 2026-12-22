@@ -119,9 +119,28 @@ importers:
       '@databridge/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@databridge/merge-engine':
+        specifier: workspace:*
+        version: link:../merge-engine
       '@databridge/transformers':
         specifier: workspace:*
         version: link:../transformers
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.3
+        version: 3.2.7(@types/node@22.20.8)
+
+  packages/merge-engine:
+    dependencies:
+      '@databridge/contracts':
+        specifier: workspace:*
+        version: link:../contracts
     devDependencies:
       '@types/node':
         specifier: ^22.15.0
@@ -138,6 +157,9 @@ importers:
       '@databridge/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@databridge/merge-engine':
+        specifier: workspace:*
+        version: link:../merge-engine
       '@databridge/schema-engine':
         specifier: workspace:*
         version: link:../schema-engine
@@ -169,6 +191,22 @@ importers:
         version: 3.2.7(@types/node@22.20.8)
 
   packages/transformers:
+    dependencies:
+      '@databridge/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.3
+        version: 3.2.7(@types/node@22.20.8)
+
+  packages/validators:
     dependencies:
       '@databridge/contracts':
         specifier: workspace:*

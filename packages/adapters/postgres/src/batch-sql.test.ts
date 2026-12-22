@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { BatchIoError } from '@databridge/contracts';
 import {
   buildPgCountRowsSql,
+  buildPgLookupByKeysChunks,
   buildPgReadBatchSql,
+  buildPgUpdateBatchQueries,
   buildPgWriteBatchChunks,
 } from './batch-sql.js';
 
@@ -101,6 +103,43 @@ describe('PostgreSQL batch SQL builders', () => {
     expect(chunks[1]).toEqual({
       sql: 'INSERT INTO "public"."users" ("id", "email") VALUES ($1, $2)',
       params: [3, 'c@example.com'],
+    });
+  });
+
+  it('builds parameterized lookup-by-keys and update batch SQL', () => {
+    const singleLookup = buildPgLookupByKeysChunks({
+      schema: 'public',
+      table: 'users',
+      selectColumns: ['id', 'email'],
+      matchColumns: ['email'],
+      keyTuples: [['a@mail.com'], ['b@mail.com']],
+    });
+    expect(singleLookup[0]).toEqual({
+      sql: 'SELECT "id", "email" FROM "public"."users" WHERE "email" IN ($1, $2)',
+      params: ['a@mail.com', 'b@mail.com'],
+    });
+
+    const compositeLookup = buildPgLookupByKeysChunks({
+      schema: 'public',
+      table: 'products',
+      selectColumns: ['id', 'tenant_id', 'sku'],
+      matchColumns: ['tenant_id', 'sku'],
+      keyTuples: [['t1', 'SKU-1']],
+    });
+    expect(compositeLookup[0]).toEqual({
+      sql: 'SELECT "id", "tenant_id", "sku" FROM "public"."products" WHERE ("tenant_id", "sku") IN (($1, $2))',
+      params: ['t1', 'SKU-1'],
+    });
+
+    const updates = buildPgUpdateBatchQueries({
+      schema: 'public',
+      table: 'users',
+      keyColumns: ['id'],
+      updates: [{ keyValues: { id: 'uuid-1' }, setValues: { phone: '08123' } }],
+    });
+    expect(updates[0]).toEqual({
+      sql: 'UPDATE "public"."users" SET "phone" = $1 WHERE "id" = $2',
+      params: ['08123', 'uuid-1'],
     });
   });
 });

@@ -12,7 +12,10 @@ export type DataBridgeErrorCode =
   | 'BATCH_IO_ERROR'
   | 'IDENTITY_MAPPING_ERROR'
   | 'CYCLIC_DEPENDENCY_ERROR'
-  | 'MISSING_REFERENCE_ERROR';
+  | 'MISSING_REFERENCE_ERROR'
+  | 'MERGE_CONFLICT_ERROR'
+  | 'CHECKPOINT_ERROR'
+  | 'VALIDATION_ERROR';
 
 export class DataBridgeError extends Error {
   public readonly code: DataBridgeErrorCode;
@@ -103,6 +106,24 @@ export class CyclicDependencyError extends DataBridgeError {
 export class MissingReferenceError extends DataBridgeError {
   constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
     super('MISSING_REFERENCE_ERROR', message, options);
+  }
+}
+
+export class MergeConflictError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('MERGE_CONFLICT_ERROR', message, options);
+  }
+}
+
+export class CheckpointError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('CHECKPOINT_ERROR', message, options);
+  }
+}
+
+export class ValidationError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('VALIDATION_ERROR', message, options);
   }
 }
 
