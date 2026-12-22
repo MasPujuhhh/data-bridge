@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { sanitizeErrorMessage } from '@databridge/contracts';
 import { AgentRuntime } from './agent-runtime.js';
 import { parseAgentCliArgs } from './config.js';
+import { AgentWorker } from './worker.js';
 
 const USAGE = `DataBridge Local Execution Agent
 
@@ -10,9 +11,10 @@ Usage:
   databridge-agent info
   databridge-agent test-connection --engine <postgres|mysql|mariadb> --host <host> --port <port> --database <db> --username <user> [--password-env DB_PASSWORD] [--ssl true|false|insecure]
   databridge-agent inspect-schema  --engine <postgres|mysql|mariadb> --host <host> --port <port> --database <db> --username <user> [--schemas s1,s2] [--include-tables t1,t2] [--exclude-tables t3]
+  databridge-agent worker          --api-url <http://localhost:4000> [--token-env DATABRIDGE_AGENT_TOKEN] [--data-dir .databridge-agent]
 
 Notes:
-  - Passwords are read from environment variables (default: DB_PASSWORD, or override via --password-env) to avoid exposing credentials in shell history or process lists.
+  - Passwords and agent tokens are read from environment variables to avoid exposing credentials in shell history or process lists.
   - All connection flags can also be supplied via DB_ENGINE, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SCHEMA, DB_SSL.
 `;
 
@@ -52,6 +54,15 @@ export async function runCli(
     if (parsed.command === 'inspect-schema' && parsed.connection) {
       const schema = await runtime.inspectSchema(parsed.connection, parsed.inspectionOptions);
       io.stdout(JSON.stringify(schema, null, 2));
+      return 0;
+    }
+
+    if (parsed.command === 'worker' && parsed.workerConfig) {
+      const worker = new AgentWorker(parsed.workerConfig, runtime);
+      io.stdout(
+        `DataBridge Agent worker connected outbound to ${parsed.workerConfig.apiUrl} (dataDir=${parsed.workerConfig.dataDir})`,
+      );
+      await worker.start();
       return 0;
     }
 

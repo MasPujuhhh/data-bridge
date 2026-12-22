@@ -7,3 +7,4 @@ export * from './migration.js';
 export * from './identity.js';
 export * from './merge.js';
 export * from './production.js';
+export * from './control-plane.js';

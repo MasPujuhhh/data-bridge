@@ -1,5 +1,21 @@
 services:
-  # Application metadata PostgreSQL (Control Plane - future sprints) & test source/target DB
+  # Application metadata PostgreSQL (Control Plane via Prisma)
+  postgres-metadata:
+    image: postgres:16-alpine
+    container_name: databridge-pg-metadata
+    environment:
+      POSTGRES_USER: databridge
+      POSTGRES_PASSWORD: databridge_meta_password
+      POSTGRES_DB: databridge_metadata
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U databridge -d databridge_metadata"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Test source/target PostgreSQL DB
   postgres-source:
     image: postgres:16-alpine
     container_name: databridge-pg-source

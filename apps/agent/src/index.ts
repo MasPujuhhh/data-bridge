@@ -5,3 +5,4 @@ export {
   type ParsedAgentInvocation,
 } from './config.js';
 export { runCli, type CliIo } from './cli.js';
+export { AgentWorker, type AgentWorkerConfig } from './worker.js';

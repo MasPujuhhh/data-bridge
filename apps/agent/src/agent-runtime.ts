@@ -3,6 +3,7 @@ import { PostgresAdapterFactory } from '@databridge/adapter-postgres';
 import type {
   AdapterFactory,
   ConnectionTestResult,
+  DatabaseAdapter,
   DatabaseConnectionConfig,
   DatabaseEngine,
   NormalizedSchema,
@@ -46,5 +47,12 @@ export class AgentRuntime {
     options?: SchemaInspectionOptions,
   ): Promise<NormalizedSchema> {
     return this.connectionManager.inspectSchema(config, options);
+  }
+
+  public withConnection<TResult>(
+    config: DatabaseConnectionConfig,
+    operation: (adapter: DatabaseAdapter) => Promise<TResult>,
+  ): Promise<TResult> {
+    return this.connectionManager.withConnection(config, operation);
   }
 }

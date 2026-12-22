@@ -25,7 +25,9 @@
     "@databridge/adapter-mysql": "workspace:*",
     "@databridge/adapter-postgres": "workspace:*",
     "@databridge/contracts": "workspace:*",
-    "@databridge/core": "workspace:*"
+    "@databridge/core": "workspace:*",
+    "@databridge/migration-planner": "workspace:*",
+    "@databridge/validators": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

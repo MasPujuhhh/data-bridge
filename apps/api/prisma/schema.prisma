@@ -1,0 +1,114 @@
+// DataBridge Control Plane Metadata Schema (PostgreSQL via Prisma)
+// IMPORTANT: Prisma is used EXCLUSIVELY for Control Plane application metadata
+// (projects, encrypted connections, agents, migration jobs/runs, audit logs).
+// Actual database inspection & data migrations use native drivers (pg, mysql2)
+// inside the Execution Plane (apps/agent).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id          String               @id @default(uuid())
+  name        String
+  description String?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  connections DatabaseConnection[]
+  migrations  MigrationRun[]
+  tasks       AgentTask[]
+  auditLogs   AuditLog[]
+}
+
+model DatabaseConnection {
+  id                String    @id @default(uuid())
+  projectId         String
+  project           Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name              String
+  role              String    @default("both") // source | target | both
+  engine            String
+  host              String
+  port              Int
+  databaseName      String
+  username          String
+  encryptedPassword String
+  optionsJson       String?
+  lastTestOk        Boolean?
+  lastTestedAt      DateTime?
+  lastSchemaJson    String?
+  lastInspectedAt   DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([projectId])
+}
+
+model Agent {
+  id               String      @id @default(uuid())
+  name             String
+  tokenHash        String      @unique
+  version          String      @default("0.1.0")
+  supportedEngines String      @default("[]")
+  lastHeartbeatAt  DateTime?
+  createdAt        DateTime    @default(now())
+  tasks            AgentTask[]
+}
+
+model AgentTask {
+  id          String    @id @default(uuid())
+  projectId   String
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  agentId     String?
+  agent       Agent?    @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  type        String // TEST_CONNECTION | INSPECT_SCHEMA | RUN_MIGRATION
+  status      String    @default("queued") // queued | running | completed | failed | cancelled
+  payloadJson String
+  resultJson  String?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([projectId])
+}
+
+model MigrationRun {
+  id                 String   @id @default(uuid())
+  projectId          String
+  project            Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name               String
+  sourceConnectionId String
+  targetConnectionId String
+  mode               String   @default("dry-run") // dry-run | execute
+  batchSize          Int      @default(500)
+  status             String   @default("queued")
+  taskId             String?
+  mappingJson        String
+  latestProgressJson String?
+  reportJson         String?
+  error              String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([projectId, createdAt])
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  projectId    String?
+  project      Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  actor        String
+  action       String
+  resourceType String
+  resourceId   String?
+  metadataJson String   @default("{}")
+  createdAt    DateTime @default(now())
+
+  @@index([projectId, createdAt])
+  @@index([action, createdAt])
+}

@@ -5,12 +5,18 @@ import {
   type SchemaInspectionOptions,
 } from '@databridge/contracts';
 
-export type AgentCommand = 'info' | 'test-connection' | 'inspect-schema' | 'help';
+export type AgentCommand = 'info' | 'test-connection' | 'inspect-schema' | 'worker' | 'help';
 
 export interface ParsedAgentInvocation {
   readonly command: AgentCommand;
   readonly connection?: DatabaseConnectionConfig;
   readonly inspectionOptions?: SchemaInspectionOptions;
+  readonly workerConfig?: {
+    readonly apiUrl: string;
+    readonly token: string;
+    readonly dataDir: string;
+    readonly pollIntervalMs: number;
+  };
 }
 
 const DEFAULT_PORTS: Record<DatabaseEngine, number> = {
@@ -79,9 +85,28 @@ export function parseAgentCliArgs(
     return { command: 'info' };
   }
 
+  if (rawCommand === 'worker') {
+    const flags = parseFlags(rest);
+    const apiUrl = flags.get('api-url') ?? env.DATABRIDGE_API_URL ?? 'http://localhost:4000';
+    const tokenEnv = flags.get('token-env') ?? 'DATABRIDGE_AGENT_TOKEN';
+    const token = env[tokenEnv] ?? '';
+    if (!token) {
+      throw new ConfigurationError(
+        `Missing agent token in environment variable "${tokenEnv}". Register an agent first via Control Plane.`,
+      );
+    }
+    const dataDir = flags.get('data-dir') ?? env.DATABRIDGE_AGENT_DATA_DIR ?? '.databridge-agent';
+    const pollIntervalMs =
+      parseOptionalPositiveInt(flags.get('poll-interval'), 'poll-interval') ?? 2_000;
+    return {
+      command: 'worker',
+      workerConfig: { apiUrl, token, dataDir, pollIntervalMs },
+    };
+  }
+
   if (rawCommand !== 'test-connection' && rawCommand !== 'inspect-schema') {
     throw new ConfigurationError(
-      `Unknown command "${rawCommand}". Expected one of: info, test-connection, inspect-schema, help.`,
+      `Unknown command "${rawCommand}". Expected one of: info, test-connection, inspect-schema, worker, help.`,
     );
   }
 

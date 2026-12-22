@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_MIGRATION_BATCH_SIZE,
   MAX_MIGRATION_BATCH_SIZE,
@@ -285,7 +284,7 @@ export function buildMigrationPlan(
   }
 
   return {
-    planId: options.planId ?? randomUUID(),
+    planId: options.planId ?? globalThis.crypto.randomUUID(),
     mode,
     batchSize,
     createdAt: new Date().toISOString(),
