@@ -15,6 +15,10 @@ export interface GenerateDdlOptions {
   readonly includeIndexes?: boolean;
 }
 
+const MYSQL_SAFE_KEY_VARCHAR_LEN = 191;
+const MYSQL_MAX_KEY_BYTES = 3072;
+const MYSQL_UTF8MB4_BYTES_PER_CHAR = 4;
+
 function quoteIdent(engine: DatabaseEngine, ident: string): string {
   if (engine === 'mysql' || engine === 'mariadb') {
     return `\`${ident.replace(/`/g, '``')}\``;
@@ -93,7 +97,8 @@ function mapColumnTypeForTarget(
   targetEngine: DatabaseEngine,
   targetSchema: string,
   tableName: string,
-): { sqlType: string; pgEnumDef?: { typeName: string; values: readonly string[] } } {
+  isMySqlStrictKeyCol: boolean,
+): { sqlType: string; pgEnumDef?: { typeName: string; values: readonly string[] }; warning?: string } {
   const isMySqlTarget = targetEngine === 'mysql' || targetEngine === 'mariadb';
 
   const enumValues = normalizeEnumValues(col.enumValues as readonly string[] | string | undefined);
@@ -130,10 +135,29 @@ function mapColumnTypeForTarget(
       return { sqlType: isMySqlTarget ? 'TINYINT(1)' : 'BOOLEAN' };
     case 'string': {
       const len = col.maxLength ?? 255;
+      if (isMySqlTarget && isMySqlStrictKeyCol && len > MYSQL_SAFE_KEY_VARCHAR_LEN) {
+        return {
+          sqlType: `VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN})`,
+          warning: `Capped key column "${tableName}.${col.name}" from VARCHAR(${len}) to VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN}) for MySQL InnoDB 3072-byte key limit.`,
+        };
+      }
+      if (isMySqlTarget && !isMySqlStrictKeyCol && len > 4000) {
+        return {
+          sqlType: 'TEXT',
+          warning: `Mapped wide string column "${tableName}.${col.name}" (VARCHAR(${len})) to MySQL TEXT to avoid InnoDB row-size limits.`,
+        };
+      }
       return { sqlType: `VARCHAR(${len})` };
     }
-    case 'text':
+    case 'text': {
+      if (isMySqlTarget && isMySqlStrictKeyCol) {
+        return {
+          sqlType: `VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN})`,
+          warning: `Mapped key column "${tableName}.${col.name}" (${col.rawType}) to VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN}) for MySQL PK/FK compatibility.`,
+        };
+      }
       return { sqlType: 'TEXT' };
+    }
     case 'uuid':
       return { sqlType: isMySqlTarget ? 'CHAR(36)' : 'UUID' };
     case 'date':
@@ -160,19 +184,107 @@ function mapColumnTypeForTarget(
           pgEnumDef: { typeName, values: enumValues },
         };
       }
+      if (isMySqlTarget && isMySqlStrictKeyCol) {
+        return {
+          sqlType: `VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN})`,
+          warning: `Mapped enum key column "${tableName}.${col.name}" without enum values to VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN}) for MySQL PK/FK compatibility.`,
+        };
+      }
       return { sqlType: 'TEXT' };
     }
     case 'array':
       return { sqlType: isMySqlTarget ? 'JSON' : 'TEXT[]' };
     case 'unknown':
-    default:
+    default: {
+      if (isMySqlTarget && isMySqlStrictKeyCol) {
+        return {
+          sqlType: `VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN})`,
+          warning: `Mapped unknown key column "${tableName}.${col.name}" (${col.rawType}) to VARCHAR(${MYSQL_SAFE_KEY_VARCHAR_LEN}) for MySQL PK/FK compatibility.`,
+        };
+      }
       return { sqlType: 'TEXT' };
+    }
   }
+}
+
+function formatIndexColumnList(
+  engine: DatabaseEngine,
+  colNames: readonly string[],
+  colMap: ReadonlyMap<string, ColumnSchema>,
+  strictKeyCols: ReadonlySet<string>,
+): string {
+  const isMySqlTarget = engine === 'mysql' || engine === 'mariadb';
+  if (!isMySqlTarget) {
+    return colNames.map((c) => quoteIdent(engine, c)).join(', ');
+  }
+
+  // Estimate utf8mb4 key byte size across columns and apply safe prefix lengths when needed
+  const estimatedBytes = colNames.map((name) => {
+    const col = colMap.get(name);
+    if (!col) return 32;
+    if (col.normalizedType === 'text' || col.normalizedType === 'unknown' || col.normalizedType === 'binary') {
+      return strictKeyCols.has(name)
+        ? MYSQL_SAFE_KEY_VARCHAR_LEN * MYSQL_UTF8MB4_BYTES_PER_CHAR
+        : MYSQL_MAX_KEY_BYTES + 1; // force prefix for TEXT/BLOB
+    }
+    if (col.normalizedType === 'string') {
+      const effLen = strictKeyCols.has(name)
+        ? Math.min(col.maxLength ?? 255, MYSQL_SAFE_KEY_VARCHAR_LEN)
+        : (col.maxLength ?? 255);
+      return effLen * MYSQL_UTF8MB4_BYTES_PER_CHAR;
+    }
+    if (col.normalizedType === 'uuid') return 36 * MYSQL_UTF8MB4_BYTES_PER_CHAR;
+    return 16;
+  });
+
+  const totalBytes = estimatedBytes.reduce((sum, b) => sum + b, 0);
+  const needsPrefixing = totalBytes > MYSQL_MAX_KEY_BYTES;
+  const maxCharsPerStringCol = Math.max(
+    32,
+    Math.min(
+      MYSQL_SAFE_KEY_VARCHAR_LEN,
+      Math.floor(MYSQL_MAX_KEY_BYTES / (Math.max(1, colNames.length) * MYSQL_UTF8MB4_BYTES_PER_CHAR)),
+    ),
+  );
+
+  return colNames
+    .map((name) => {
+      const quoted = quoteIdent(engine, name);
+      const col = colMap.get(name);
+      if (!col) return quoted;
+
+      const isWideMappedToText =
+        col.normalizedType === 'string' && !strictKeyCols.has(name) && (col.maxLength ?? 0) > 4000;
+      const isTextLike =
+        isWideMappedToText ||
+        ((col.normalizedType === 'text' || col.normalizedType === 'unknown' || col.normalizedType === 'binary') &&
+          !strictKeyCols.has(name));
+      const effectiveStringLen =
+        strictKeyCols.has(name) &&
+        (col.normalizedType === 'text' || col.normalizedType === 'unknown' || col.normalizedType === 'string')
+          ? Math.min(col.maxLength ?? MYSQL_SAFE_KEY_VARCHAR_LEN, MYSQL_SAFE_KEY_VARCHAR_LEN)
+          : (col.maxLength ?? 255);
+      const isLongVarchar =
+        (col.normalizedType === 'string' ||
+          (strictKeyCols.has(name) && (col.normalizedType === 'text' || col.normalizedType === 'unknown'))) &&
+        effectiveStringLen > maxCharsPerStringCol &&
+        needsPrefixing;
+
+      if (isTextLike) {
+        return `${quoted}(${maxCharsPerStringCol})`;
+      }
+      if (isLongVarchar) {
+        return `${quoted}(${maxCharsPerStringCol})`;
+      }
+      return quoted;
+    })
+    .join(', ');
 }
 
 function mapSafeDefaultValue(
   col: ColumnSchema,
   targetEngine: DatabaseEngine,
+  resolvedSqlType: string,
 ): string | null {
   if (col.isAutoIncrement || col.defaultValue === null) {
     return null;
@@ -184,6 +296,15 @@ function mapSafeDefaultValue(
   }
 
   const isMySqlTarget = targetEngine === 'mysql' || targetEngine === 'mariadb';
+  const upperType = resolvedSqlType.toUpperCase();
+
+  // MySQL forbids literal DEFAULT values on TEXT, BLOB, and JSON columns
+  if (
+    isMySqlTarget &&
+    (upperType === 'TEXT' || upperType === 'JSON' || upperType === 'LONGBLOB')
+  ) {
+    return null;
+  }
 
   if (/^(now\(\)|current_timestamp(\(\d*\))?)$/i.test(trimmed)) {
     return 'CURRENT_TIMESTAMP';
@@ -249,18 +370,44 @@ export function generateTargetDdl(
 
   const createdPgEnums = new Set<string>();
 
+  // Pre-collect columns referenced as FK targets so parent & child key types stay identical in MySQL
+  const referencedColsByTable = new Map<string, Set<string>>();
+  for (const t of selectedTables) {
+    for (const fk of t.foreignKeys) {
+      const set = referencedColsByTable.get(fk.referencedTable) ?? new Set<string>();
+      for (const refCol of fk.referencedColumns) {
+        set.add(refCol);
+      }
+      referencedColsByTable.set(fk.referencedTable, set);
+    }
+  }
+
   for (const table of selectedTables) {
     const qualifiedTable = `${quoteIdent(targetEngine, targetSchema)}.${quoteIdent(targetEngine, table.name)}`;
     const colLines: string[] = [];
+    const colMap = new Map(table.columns.map((c) => [c.name, c]));
+
+    // Columns that MUST be fixed VARCHAR(<=191) in MySQL (PK, FK child, or FK referenced parent)
+    const strictKeyCols = new Set<string>(table.primaryKey?.columns ?? []);
+    for (const fk of table.foreignKeys) {
+      for (const fkCol of fk.columns) strictKeyCols.add(fkCol);
+    }
+    for (const refCol of referencedColsByTable.get(table.name) ?? []) {
+      strictKeyCols.add(refCol);
+    }
 
     for (const col of table.columns) {
-      const { sqlType, pgEnumDef } = mapColumnTypeForTarget(
+      const { sqlType, pgEnumDef, warning } = mapColumnTypeForTarget(
         col,
         sourceSchema.engine,
         targetEngine,
         targetSchema,
         table.name,
+        strictKeyCols.has(col.name),
       );
+      if (warning) {
+        warnings.push(warning);
+      }
 
       if (pgEnumDef && !createdPgEnums.has(pgEnumDef.typeName)) {
         createdPgEnums.add(pgEnumDef.typeName);
@@ -286,7 +433,7 @@ export function generateTargetDdl(
         parts.push('NOT NULL');
       }
 
-      const safeDefault = mapSafeDefaultValue(col, targetEngine);
+      const safeDefault = mapSafeDefaultValue(col, targetEngine, sqlType);
       if (safeDefault !== null) {
         parts.push(`DEFAULT ${safeDefault}`);
       } else if (col.defaultValue !== null && !col.isAutoIncrement && !/^nextval\(/i.test(col.defaultValue.trim())) {
@@ -299,22 +446,36 @@ export function generateTargetDdl(
     }
 
     if (table.primaryKey && table.primaryKey.columns.length > 0) {
-      const pkCols = table.primaryKey.columns.map((c) => quoteIdent(targetEngine, c)).join(', ');
+      const pkCols = formatIndexColumnList(
+        targetEngine,
+        table.primaryKey.columns,
+        colMap,
+        strictKeyCols,
+      );
       colLines.push(`  PRIMARY KEY (${pkCols})`);
     }
 
+    const hasMySqlUnindexableCol = (colNames: readonly string[]): boolean =>
+      isMySqlTarget &&
+      colNames.some((c) => {
+        const col = colMap.get(c);
+        return col?.normalizedType === 'json' || col?.normalizedType === 'array';
+      });
+
     for (const uq of table.uniqueConstraints) {
       if (uq.columns.length === 0) continue;
-      const uqCols = uq.columns.map((c) => quoteIdent(targetEngine, c)).join(', ');
+      if (hasMySqlUnindexableCol(uq.columns)) {
+        warnings.push(
+          `Skipped UNIQUE constraint "${uq.name}" on "${table.name}" because MySQL cannot directly index JSON columns.`,
+        );
+        continue;
+      }
+      const uqCols = formatIndexColumnList(targetEngine, uq.columns, colMap, strictKeyCols);
       const uqName = quoteIdent(targetEngine, uq.name);
       colLines.push(`  CONSTRAINT ${uqName} UNIQUE (${uqCols})`);
     }
 
-    const engineSuffix = isMySqlTarget ? ' ENGINE=InnoDB' : '';
-    preDataStatements.push(
-      `CREATE TABLE IF NOT EXISTS ${qualifiedTable} (\n${colLines.join(',\n')}\n)${engineSuffix};`,
-    );
-
+    const pgStandaloneIndexes: string[] = [];
     if (includeIndexes) {
       for (const idx of table.indexes) {
         if (idx.isPrimary || idx.isUnique) continue;
@@ -323,18 +484,29 @@ export function generateTargetDdl(
           warnings.push(`Skipped expression index "${idx.name}" on "${table.name}".`);
           continue;
         }
-        const idxCols = idx.columns.map((c) => quoteIdent(targetEngine, c)).join(', ');
-        if (isMySqlTarget) {
-          preDataStatements.push(
-            `CREATE INDEX ${quoteIdent(targetEngine, idx.name)} ON ${qualifiedTable} (${idxCols});`,
+        if (hasMySqlUnindexableCol(idx.columns)) {
+          warnings.push(
+            `Skipped index "${idx.name}" on "${table.name}" because MySQL cannot directly index JSON columns.`,
           );
+          continue;
+        }
+        const idxCols = formatIndexColumnList(targetEngine, idx.columns, colMap, strictKeyCols);
+        if (isMySqlTarget) {
+          // Embed non-unique indexes inside CREATE TABLE IF NOT EXISTS for idempotency in MySQL
+          colLines.push(`  INDEX ${quoteIdent(targetEngine, idx.name)} (${idxCols})`);
         } else {
-          preDataStatements.push(
+          pgStandaloneIndexes.push(
             `CREATE INDEX IF NOT EXISTS ${quoteIdent(targetEngine, idx.name)} ON ${qualifiedTable} (${idxCols});`,
           );
         }
       }
     }
+
+    const engineSuffix = isMySqlTarget ? ' ENGINE=InnoDB' : '';
+    preDataStatements.push(
+      `CREATE TABLE IF NOT EXISTS ${qualifiedTable} (\n${colLines.join(',\n')}\n)${engineSuffix};`,
+    );
+    preDataStatements.push(...pgStandaloneIndexes);
 
     if (includeForeignKeys) {
       for (const fk of table.foreignKeys) {

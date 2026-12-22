@@ -153,4 +153,95 @@ describe('generateTargetDdl', () => {
       ),
     ).toBe(true);
   });
+
+  it('keeps MySQL keys under 3072 bytes for PostgreSQL TEXT PK/FK and oversized VARCHAR indexes', () => {
+    const widePgSchema: NormalizedSchema = {
+      engine: 'postgres',
+      databaseName: 'pg_app',
+      serverVersion: '16.4',
+      schemas: ['public'],
+      inspectedAt: '2026-01-01T00:00:00.000Z',
+      tables: [
+        {
+          schema: 'public',
+          name: 'sessions',
+          columns: [
+            {
+              name: 'id',
+              ordinalPosition: 1,
+              rawType: 'text',
+              normalizedType: 'text',
+              nullable: false,
+              defaultValue: null,
+              isAutoIncrement: false,
+            },
+            {
+              name: 'token',
+              ordinalPosition: 2,
+              rawType: 'character varying(1024)',
+              normalizedType: 'string',
+              nullable: false,
+              defaultValue: null,
+              isAutoIncrement: false,
+              maxLength: 1024,
+            },
+            {
+              name: 'notes',
+              ordinalPosition: 3,
+              rawType: 'text',
+              normalizedType: 'text',
+              nullable: true,
+              defaultValue: "''::text",
+              isAutoIncrement: false,
+            },
+            {
+              name: 'metadata',
+              ordinalPosition: 4,
+              rawType: 'jsonb',
+              normalizedType: 'json',
+              nullable: false,
+              defaultValue: "'{}'::jsonb",
+              isAutoIncrement: false,
+            },
+          ],
+          primaryKey: { name: 'sessions_pkey', columns: ['id'] },
+          foreignKeys: [],
+          uniqueConstraints: [{ name: 'uq_sessions_token', columns: ['token'] }],
+          indexes: [
+            {
+              name: 'idx_sessions_notes',
+              columns: ['notes'],
+              isUnique: false,
+              isPrimary: false,
+              method: 'btree',
+            },
+            {
+              name: 'idx_sessions_metadata',
+              columns: ['metadata'],
+              isUnique: false,
+              isPrimary: false,
+              method: 'gin',
+            },
+          ],
+        },
+      ],
+    };
+
+    const ddl = generateTargetDdl(widePgSchema, {
+      targetEngine: 'mysql',
+      targetSchema: 'sasda',
+    });
+
+    const createStmt = ddl.preDataStatements[0]!;
+    expect(createStmt).toContain('`id` VARCHAR(191) NOT NULL');
+    expect(createStmt).toContain('`notes` TEXT,');
+    expect(createStmt).toContain('`metadata` JSON NOT NULL,');
+    expect(createStmt).not.toContain("DEFAULT ''");
+    expect(createStmt).not.toContain("DEFAULT '{}'");
+    expect(createStmt).toContain('CONSTRAINT `uq_sessions_token` UNIQUE (`token`(191))');
+    expect(createStmt).toContain('INDEX `idx_sessions_notes` (`notes`(191))');
+    expect(createStmt).not.toContain('idx_sessions_metadata');
+    expect(ddl.warnings.some((w) => w.includes('VARCHAR(191)'))).toBe(true);
+    expect(ddl.warnings.some((w) => w.includes('idx_sessions_metadata'))).toBe(true);
+  });
 });
