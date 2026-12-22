@@ -1,9 +1,15 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  const maxBodySize = process.env.MAX_BODY_SIZE ?? '50mb';
+  app.useBodyParser('json', { limit: maxBodySize });
+  app.useBodyParser('urlencoded', { limit: maxBodySize, extended: true });
+
   const allowedOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
   app.enableCors({
     origin: allowedOrigin,
