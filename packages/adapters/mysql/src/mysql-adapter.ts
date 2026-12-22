@@ -1,5 +1,12 @@
-import { createPool, type Pool, type PoolOptions, type RowDataPacket } from 'mysql2/promise';
 import {
+  createPool,
+  type Pool,
+  type PoolOptions,
+  type ResultSetHeader,
+  type RowDataPacket,
+} from 'mysql2/promise';
+import {
+  BatchIoError,
   ConnectionError,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_QUERY_TIMEOUT_MS,
@@ -7,12 +14,23 @@ import {
   SchemaInspectionError,
   sanitizeErrorMessage,
   type AdapterFactory,
+  type BatchCursor,
+  type BatchReadRequest,
+  type BatchReadResult,
+  type BatchWriteRequest,
+  type BatchWriteResult,
   type ConnectionTestResult,
   type DatabaseAdapter,
   type DatabaseConnectionConfig,
   type NormalizedSchema,
+  type RowRecord,
   type SchemaInspectionOptions,
 } from '@databridge/contracts';
+import {
+  buildMySqlCountRowsSql,
+  buildMySqlReadBatchSql,
+  buildMySqlWriteBatchChunks,
+} from './batch-sql.js';
 import {
   assembleMySqlTables,
   quoteMySqlIdentifier,
@@ -104,6 +122,92 @@ export class MySqlAdapter implements DatabaseAdapter {
       timeout: this.queryTimeoutMs,
     });
     return rows as unknown as TRow[];
+  }
+
+  public async countRows(schema: string, table: string): Promise<number> {
+    this.ensurePool();
+    try {
+      const { sql, params } = buildMySqlCountRowsSql(schema, table);
+      const rows = await this.executeReadOnlyQuery<{ total: string | number }>(sql, params);
+      return Number(rows[0]?.total ?? 0);
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to count rows on ${this.engine} table ${schema}.${table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async readBatch(request: BatchReadRequest): Promise<BatchReadResult> {
+    this.ensurePool();
+    try {
+      const { sql, params } = buildMySqlReadBatchSql(request);
+      const rawRows = await this.executeReadOnlyQuery<RowRecord>(sql, params);
+      const hasMore = rawRows.length > request.batchSize;
+      const rows = hasMore ? rawRows.slice(0, request.batchSize) : rawRows;
+
+      let nextCursor: BatchCursor | null = null;
+      if (hasMore && rows.length > 0) {
+        const strategy = request.cursor?.strategy ?? 'keyset';
+        if (strategy === 'keyset') {
+          const lastRow = rows[rows.length - 1]!;
+          nextCursor = {
+            strategy: 'keyset',
+            lastKeyValues: request.orderByColumns.map((col) => lastRow[col]),
+          };
+        } else {
+          const currentOffset =
+            request.cursor?.strategy === 'offset_fallback' ? request.cursor.offset : 0;
+          nextCursor = {
+            strategy: 'offset_fallback',
+            offset: currentOffset + rows.length,
+          };
+        }
+      }
+
+      return { rows, nextCursor, hasMore };
+    } catch (error) {
+      if (error instanceof BatchIoError) throw error;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to read batch from ${this.engine} table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async writeBatch(request: BatchWriteRequest): Promise<BatchWriteResult> {
+    const pool = this.ensurePool();
+    if (request.rows.length === 0) {
+      return { rowsWritten: 0 };
+    }
+
+    const chunks = buildMySqlWriteBatchChunks(request);
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      let totalWritten = 0;
+      for (const chunk of chunks) {
+        const [header] = await connection.query<ResultSetHeader>({
+          sql: chunk.sql,
+          values: [...chunk.params],
+          timeout: this.queryTimeoutMs,
+        });
+        totalWritten += header.affectedRows ?? 0;
+      }
+      await connection.commit();
+      return { rowsWritten: totalWritten };
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to write batch to ${this.engine} table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      connection.release();
+    }
   }
 
   public async testConnection(): Promise<ConnectionTestResult> {

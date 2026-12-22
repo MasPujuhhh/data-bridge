@@ -56,6 +56,9 @@ function createFakeAdapter(overrides: Partial<DatabaseAdapter> = {}): DatabaseAd
     ),
     quoteIdentifier: (id) => `"${id}"`,
     executeReadOnlyQuery: vi.fn(async () => []),
+    countRows: vi.fn(async () => 0),
+    readBatch: vi.fn(async () => ({ rows: [], nextCursor: null, hasMore: false })),
+    writeBatch: vi.fn(async () => ({ rowsWritten: 0 })),
     ...overrides,
   };
 }

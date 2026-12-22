@@ -1,5 +1,12 @@
 export { MySqlAdapter, MySqlAdapterFactory } from './mysql-adapter.js';
 export {
+  MYSQL_MAX_PARAMS_PER_STATEMENT,
+  buildMySqlCountRowsSql,
+  buildMySqlReadBatchSql,
+  buildMySqlWriteBatchChunks,
+  type BuiltMySqlQuery,
+} from './batch-sql.js';
+export {
   assembleMySqlTables,
   mapMySqlReferentialAction,
   normalizeMySqlType,

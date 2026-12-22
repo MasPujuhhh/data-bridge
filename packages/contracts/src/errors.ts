@@ -5,7 +5,11 @@ export type DataBridgeErrorCode =
   | 'QUERY_TIMEOUT'
   | 'SCHEMA_INSPECTION_ERROR'
   | 'INVALID_IDENTIFIER'
-  | 'ADAPTER_NOT_CONNECTED';
+  | 'ADAPTER_NOT_CONNECTED'
+  | 'TRANSFORMATION_ERROR'
+  | 'MIGRATION_PLAN_ERROR'
+  | 'MIGRATION_EXECUTION_ERROR'
+  | 'BATCH_IO_ERROR';
 
 export class DataBridgeError extends Error {
   public readonly code: DataBridgeErrorCode;
@@ -54,6 +58,30 @@ export class InvalidIdentifierError extends DataBridgeError {
     super('INVALID_IDENTIFIER', `Invalid SQL identifier: ${reason}`, {
       details: { length: identifier.length },
     });
+  }
+}
+
+export class TransformationError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('TRANSFORMATION_ERROR', message, options);
+  }
+}
+
+export class MigrationPlanError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('MIGRATION_PLAN_ERROR', message, options);
+  }
+}
+
+export class MigrationExecutionError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('MIGRATION_EXECUTION_ERROR', message, options);
+  }
+}
+
+export class BatchIoError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('BATCH_IO_ERROR', message, options);
   }
 }
 

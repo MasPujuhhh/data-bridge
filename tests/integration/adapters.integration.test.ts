@@ -106,6 +106,45 @@ describe.skipIf(!runIntegration)('PostgreSQL Adapter Integration', () => {
     expect(result.ok).toBe(false);
     expect(result.error?.message).not.toContain(wrongPass);
   });
+
+  it('reads and writes batches with keyset pagination', async () => {
+    await manager.withConnection(pgConfig, async (adapter) => {
+      const writeRes = await adapter.writeBatch({
+        schema: testSchema,
+        table: 'users',
+        columns: ['email', 'role'],
+        rows: [
+          { email: 'pg1@example.com', role: 'admin' },
+          { email: 'pg2@example.com', role: 'member' },
+          { email: 'pg3@example.com', role: 'member' },
+        ],
+      });
+      expect(writeRes.rowsWritten).toBe(3);
+      expect(await adapter.countRows(testSchema, 'users')).toBe(3);
+
+      const page1 = await adapter.readBatch({
+        schema: testSchema,
+        table: 'users',
+        columns: ['id', 'email'],
+        orderByColumns: ['id'],
+        batchSize: 2,
+      });
+      expect(page1.rows).toHaveLength(2);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).not.toBeNull();
+
+      const page2 = await adapter.readBatch({
+        schema: testSchema,
+        table: 'users',
+        columns: ['id', 'email'],
+        orderByColumns: ['id'],
+        batchSize: 2,
+        cursor: page1.nextCursor!,
+      });
+      expect(page2.rows).toHaveLength(1);
+      expect(page2.hasMore).toBe(false);
+    });
+  });
 });
 
 describe.skipIf(!runIntegration)('MySQL Adapter Integration', () => {
@@ -183,5 +222,44 @@ describe.skipIf(!runIntegration)('MySQL Adapter Integration', () => {
     const result = await manager.testConnection({ ...mysqlConfig, password: wrongPass });
     expect(result.ok).toBe(false);
     expect(result.error?.message).not.toContain(wrongPass);
+  });
+
+  it('reads and writes batches with keyset pagination', async () => {
+    await manager.withConnection(mysqlConfig, async (adapter) => {
+      const writeRes = await adapter.writeBatch({
+        schema: mysqlConfig.database,
+        table: 'db_int_users',
+        columns: ['email', 'is_active', 'role'],
+        rows: [
+          { email: 'my1@example.com', is_active: 1, role: 'admin' },
+          { email: 'my2@example.com', is_active: 1, role: 'member' },
+          { email: 'my3@example.com', is_active: 0, role: 'member' },
+        ],
+      });
+      expect(writeRes.rowsWritten).toBe(3);
+      expect(await adapter.countRows(mysqlConfig.database, 'db_int_users')).toBe(3);
+
+      const page1 = await adapter.readBatch({
+        schema: mysqlConfig.database,
+        table: 'db_int_users',
+        columns: ['id', 'email'],
+        orderByColumns: ['id'],
+        batchSize: 2,
+      });
+      expect(page1.rows).toHaveLength(2);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).not.toBeNull();
+
+      const page2 = await adapter.readBatch({
+        schema: mysqlConfig.database,
+        table: 'db_int_users',
+        columns: ['id', 'email'],
+        orderByColumns: ['id'],
+        batchSize: 2,
+        cursor: page1.nextCursor!,
+      });
+      expect(page2.rows).toHaveLength(1);
+      expect(page2.hasMore).toBe(false);
+    });
   });
 });

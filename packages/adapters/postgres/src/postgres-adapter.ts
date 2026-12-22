@@ -1,5 +1,6 @@
 import { Pool, type PoolConfig } from 'pg';
 import {
+  BatchIoError,
   ConnectionError,
   DEFAULT_CONNECT_TIMEOUT_MS,
   DEFAULT_QUERY_TIMEOUT_MS,
@@ -7,12 +8,23 @@ import {
   SchemaInspectionError,
   sanitizeErrorMessage,
   type AdapterFactory,
+  type BatchCursor,
+  type BatchReadRequest,
+  type BatchReadResult,
+  type BatchWriteRequest,
+  type BatchWriteResult,
   type ConnectionTestResult,
   type DatabaseAdapter,
   type DatabaseConnectionConfig,
   type NormalizedSchema,
+  type RowRecord,
   type SchemaInspectionOptions,
 } from '@databridge/contracts';
+import {
+  buildPgCountRowsSql,
+  buildPgReadBatchSql,
+  buildPgWriteBatchChunks,
+} from './batch-sql.js';
 import {
   assemblePgTables,
   quotePgIdentifier,
@@ -230,6 +242,88 @@ export class PostgresAdapter implements DatabaseAdapter {
     const pool = this.ensurePool();
     const result = await pool.query(sql, [...params]);
     return result.rows as TRow[];
+  }
+
+  public async countRows(schema: string, table: string): Promise<number> {
+    const pool = this.ensurePool();
+    try {
+      const { sql, params } = buildPgCountRowsSql(schema, table);
+      const result = await pool.query<{ total: string | number }>(sql, [...params]);
+      return Number(result.rows[0]?.total ?? 0);
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to count rows on PostgreSQL table ${schema}.${table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async readBatch(request: BatchReadRequest): Promise<BatchReadResult> {
+    const pool = this.ensurePool();
+    try {
+      const { sql, params } = buildPgReadBatchSql(request);
+      const result = await pool.query<RowRecord>(sql, [...params]);
+      const hasMore = result.rows.length > request.batchSize;
+      const rows = hasMore ? result.rows.slice(0, request.batchSize) : result.rows;
+
+      let nextCursor: BatchCursor | null = null;
+      if (hasMore && rows.length > 0) {
+        const strategy = request.cursor?.strategy ?? 'keyset';
+        if (strategy === 'keyset') {
+          const lastRow = rows[rows.length - 1]!;
+          nextCursor = {
+            strategy: 'keyset',
+            lastKeyValues: request.orderByColumns.map((col) => lastRow[col]),
+          };
+        } else {
+          const currentOffset =
+            request.cursor?.strategy === 'offset_fallback' ? request.cursor.offset : 0;
+          nextCursor = {
+            strategy: 'offset_fallback',
+            offset: currentOffset + rows.length,
+          };
+        }
+      }
+
+      return { rows, nextCursor, hasMore };
+    } catch (error) {
+      if (error instanceof BatchIoError) throw error;
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to read batch from PostgreSQL table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    }
+  }
+
+  public async writeBatch(request: BatchWriteRequest): Promise<BatchWriteResult> {
+    const pool = this.ensurePool();
+    if (request.rows.length === 0) {
+      return { rowsWritten: 0 };
+    }
+
+    const chunks = buildPgWriteBatchChunks(request);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let totalWritten = 0;
+      for (const chunk of chunks) {
+        const res = await client.query(chunk.sql, [...chunk.params]);
+        totalWritten += res.rowCount ?? 0;
+      }
+      await client.query('COMMIT');
+      return { rowsWritten: totalWritten };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to write batch to PostgreSQL table ${request.schema}.${request.table}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      client.release();
+    }
   }
 
   public async testConnection(): Promise<ConnectionTestResult> {

@@ -3,6 +3,12 @@ import type {
   DatabaseConnectionConfig,
   DatabaseEngine,
 } from './database.js';
+import type {
+  BatchReadRequest,
+  BatchReadResult,
+  BatchWriteRequest,
+  BatchWriteResult,
+} from './migration.js';
 import type { NormalizedSchema, SchemaInspectionOptions } from './schema.js';
 
 export interface DatabaseAdapter {
@@ -17,6 +23,9 @@ export interface DatabaseAdapter {
     sql: string,
     params?: readonly unknown[],
   ): Promise<TRow[]>;
+  countRows(schema: string, table: string): Promise<number>;
+  readBatch(request: BatchReadRequest): Promise<BatchReadResult>;
+  writeBatch(request: BatchWriteRequest): Promise<BatchWriteResult>;
 }
 
 export interface AdapterFactory {
