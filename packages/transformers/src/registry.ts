@@ -254,6 +254,67 @@ export const customExpressionTransformer: TransformerFn = (input, context) => {
         : String(input).slice(start);
     }
 
+    case 'json_to_array': {
+      if (input === null || input === undefined) return input;
+      if (Array.isArray(input)) {
+        return input.map((item) => (item === null || item === undefined ? '' : String(item)));
+      }
+      if (typeof input === 'string') {
+        const trimmed = input.trim();
+        if (trimmed.length === 0) return [];
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (!Array.isArray(parsed)) {
+              throw new TransformationError(
+                `custom_expression op="json_to_array" expected JSON array on column "${context.targetColumn}".`,
+              );
+            }
+            return parsed.map((item) => (item === null || item === undefined ? '' : String(item)));
+          } catch (error) {
+            if (error instanceof TransformationError) throw error;
+            throw new TransformationError(
+              `Invalid JSON array string on column "${context.targetColumn}": ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        // Fallback: comma-separated string
+        const sep = typeof context.params?.separator === 'string' ? context.params.separator : ',';
+        return trimmed
+          .split(sep)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+      }
+      return [String(input)];
+    }
+
+    case 'split': {
+      if (input === null || input === undefined) return input;
+      if (Array.isArray(input)) return input.map((v) => String(v));
+      const sep = typeof context.params?.separator === 'string' ? context.params.separator : ',';
+      const trimItems = context.params?.trim !== false;
+      const text = String(input);
+      if (text.trim().length === 0) return [];
+      return text
+        .split(sep)
+        .map((part) => (trimItems ? part.trim() : part))
+        .filter((part) => part.length > 0);
+    }
+
+    case 'json_parse': {
+      if (input === null || input === undefined) return input;
+      if (typeof input !== 'string') return input;
+      const trimmed = input.trim();
+      if (trimmed.length === 0) return context.defaultValue ?? null;
+      try {
+        return JSON.parse(trimmed);
+      } catch (error) {
+        throw new TransformationError(
+          `Invalid JSON string on column "${context.targetColumn}": ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
     default:
       throw new TransformationError(
         `Unsupported custom_expression op "${op}" on column "${context.targetColumn}".`,

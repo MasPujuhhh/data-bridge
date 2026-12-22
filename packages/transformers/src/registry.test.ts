@@ -155,4 +155,38 @@ describe('@databridge/transformers', () => {
       TransformationError,
     );
   });
+
+  it('supports declarative json_to_array, split, and json_parse custom expressions', () => {
+    expect(
+      registry.apply(
+        { type: 'custom_expression', params: { op: 'json_to_array' } },
+        '["admin", "billing"]',
+        baseCtx,
+      ),
+    ).toEqual(['admin', 'billing']);
+
+    expect(
+      registry.apply(
+        { type: 'custom_expression', params: { op: 'json_to_array' } },
+        'alpha, beta, gamma',
+        baseCtx,
+      ),
+    ).toEqual(['alpha', 'beta', 'gamma']);
+
+    expect(
+      registry.apply(
+        { type: 'custom_expression', params: { op: 'split', separator: '|' } },
+        'one | two | three',
+        baseCtx,
+      ),
+    ).toEqual(['one', 'two', 'three']);
+
+    expect(
+      registry.apply(
+        { type: 'custom_expression', params: { op: 'json_parse' } },
+        '{"plan":"pro","seats":5}',
+        baseCtx,
+      ),
+    ).toEqual({ plan: 'pro', seats: 5 });
+  });
 });
