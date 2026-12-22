@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Headers,
+  Inject,
   Param,
   Post,
   Query,
@@ -25,7 +26,7 @@ import {
 
 @Controller()
 export class ControlPlaneController {
-  constructor(private readonly service: ControlPlaneService) {}
+  constructor(@Inject(ControlPlaneService) private readonly service: ControlPlaneService) {}
 
   @Get('health')
   public health() {

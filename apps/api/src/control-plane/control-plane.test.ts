@@ -1,6 +1,9 @@
+import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import type { NormalizedSchema } from '@databridge/contracts';
+import { AppModule } from '../app.module.js';
 import { CryptoService } from '../security/crypto.service.js';
 import { MetadataStore } from '../store/metadata.store.js';
 import { ControlPlaneService } from './control-plane.service.js';
@@ -167,5 +170,23 @@ describe('@databridge/api ControlPlaneService', () => {
 
     const claimedMig = service.claimTask(agent)!;
     expect(claimedMig.type).toBe('RUN_MIGRATION');
+  });
+
+  it('bootstraps NestJS AppModule DI container cleanly', async () => {
+    const prev = process.env.DATABRIDGE_METADATA_SQLITE;
+    process.env.DATABRIDGE_METADATA_SQLITE = ':memory:';
+    try {
+      const app = await NestFactory.createApplicationContext(AppModule, { logger: false });
+      const resolved = app.get(ControlPlaneService);
+      expect(resolved).toBeInstanceOf(ControlPlaneService);
+      expect(resolved.listProjects()).toEqual([]);
+      await app.close();
+    } finally {
+      if (prev === undefined) {
+        delete process.env.DATABRIDGE_METADATA_SQLITE;
+      } else {
+        process.env.DATABRIDGE_METADATA_SQLITE = prev;
+      }
+    }
   });
 });

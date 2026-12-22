@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -53,8 +54,8 @@ export interface CreateMigrationInput {
 @Injectable()
 export class ControlPlaneService {
   constructor(
-    private readonly store: MetadataStore,
-    private readonly crypto: CryptoService,
+    @Inject(MetadataStore) private readonly store: MetadataStore,
+    @Inject(CryptoService) private readonly crypto: CryptoService,
   ) {}
 
   // ---- Projects ----

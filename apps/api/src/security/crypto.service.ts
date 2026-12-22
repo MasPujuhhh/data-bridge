@@ -5,8 +5,9 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 
+export const ENCRYPTION_KEY_TOKEN = 'DATABRIDGE_ENCRYPTION_KEY';
 const ALGORITHM = 'aes-256-gcm';
 const IV_BYTES = 12;
 const DEV_FALLBACK_KEY = 'databridge-local-dev-key-do-not-use-in-production';
@@ -19,7 +20,7 @@ const DEV_FALLBACK_KEY = 'databridge-local-dev-key-do-not-use-in-production';
 export class CryptoService {
   private readonly key: Buffer;
 
-  constructor(secretKey?: string) {
+  constructor(@Optional() @Inject(ENCRYPTION_KEY_TOKEN) secretKey?: string) {
     const rawKey = secretKey ?? process.env.DATABRIDGE_ENCRYPTION_KEY ?? DEV_FALLBACK_KEY;
     if (
       process.env.NODE_ENV === 'production' &&

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+
+export const METADATA_DB_PATH_TOKEN = 'DATABRIDGE_METADATA_DB_PATH';
 import type {
   AgentTaskStatus,
   AgentTaskType,
@@ -66,7 +68,7 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
   private db: DatabaseSync | null = null;
   private readonly filePath: string;
 
-  constructor(filePath?: string) {
+  constructor(@Optional() @Inject(METADATA_DB_PATH_TOKEN) filePath?: string) {
     this.filePath =
       filePath ?? process.env.DATABRIDGE_METADATA_SQLITE ?? '.databridge-control-plane.sqlite';
   }
