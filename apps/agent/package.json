@@ -27,6 +27,7 @@
     "@databridge/contracts": "workspace:*",
     "@databridge/core": "workspace:*",
     "@databridge/migration-planner": "workspace:*",
+    "@databridge/schema-engine": "workspace:*",
     "@databridge/validators": "workspace:*"
   },
   "devDependencies": {

@@ -1,10 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  DEFAULT_MIGRATION_BATCH_SIZE,
   sanitizeErrorMessage,
   type AgentTaskCompleteRequest,
   type ClaimedAgentTask,
   type MigrationProgressEvent,
+  type NormalizedSchema,
 } from '@databridge/contracts';
 import {
   MigrationExecutor,
@@ -12,6 +14,7 @@ import {
   SqliteIdMappingRegistry,
 } from '@databridge/core';
 import { buildMigrationPlan } from '@databridge/migration-planner';
+import { generateDefaultMapping, generateTargetDdl } from '@databridge/schema-engine';
 import { generateMigrationReport, validateMigration } from '@databridge/validators';
 import { AgentRuntime } from './agent-runtime.js';
 
@@ -94,7 +97,10 @@ export class AgentWorker {
     const secrets: string[] = [];
     if (task.payload.type === 'TEST_CONNECTION' || task.payload.type === 'INSPECT_SCHEMA') {
       secrets.push(task.payload.data.config.password);
-    } else if (task.payload.type === 'RUN_MIGRATION') {
+    } else if (
+      task.payload.type === 'RUN_MIGRATION' ||
+      task.payload.type === 'CLONE_DATABASE'
+    ) {
       secrets.push(task.payload.data.sourceConfig.password);
       secrets.push(task.payload.data.targetConfig.password);
     }
@@ -179,6 +185,143 @@ export class AgentWorker {
           await this.completeTask(task.taskId, {
             ok: true,
             result: { type: 'RUN_MIGRATION', report, plan },
+          });
+        } finally {
+          await idRegistry.close();
+          await checkpointStore.close();
+        }
+        return;
+      }
+
+      if (task.payload.type === 'CLONE_DATABASE') {
+        const data = task.payload.data;
+        mkdirSync(this.config.dataDir, { recursive: true });
+
+        const targetSchemaName =
+          data.options.targetSchema?.trim() ||
+          (data.targetConfig.engine === 'postgres'
+            ? 'public'
+            : data.targetConfig.database);
+
+        const ddlPlan = generateTargetDdl(data.sourceSchema, {
+          targetEngine: data.targetConfig.engine,
+          targetSchema: targetSchemaName,
+          includeTables: data.options.includeTables,
+          excludeTables: data.options.excludeTables,
+          includeForeignKeys: data.options.includeForeignKeys,
+          includeIndexes: data.options.includeIndexes,
+        });
+
+        const includedSet = new Set(ddlPlan.tablesIncluded);
+        const filteredSourceSchema: NormalizedSchema = {
+          ...data.sourceSchema,
+          tables: data.sourceSchema.tables.filter((t) => includedSet.has(t.name)),
+        };
+
+        if (data.options.mode === 'schema_only') {
+          const summary = await this.runtime.withConnection(
+            data.targetConfig,
+            async (targetAdapter) => {
+              const ddlRes = await targetAdapter.executeDdlStatements(ddlPlan.allStatements);
+              const refreshedTargetSchema = await targetAdapter.inspectSchema();
+              return {
+                mode: 'schema_only' as const,
+                tablesCreated: ddlPlan.tablesIncluded.length,
+                ddlStatementsExecuted: ddlRes.executedCount,
+                targetSchema: refreshedTargetSchema,
+              };
+            },
+          );
+
+          await this.completeTask(task.taskId, {
+            ok: true,
+            result: { type: 'CLONE_DATABASE', summary },
+          });
+          return;
+        }
+
+        // mode === 'schema_and_data':
+        // 1) Create tables/enums/indexes first (deferring FKs until after data copy)
+        // 2) Copy existing rows in bounded batches with FK topological ordering
+        // 3) Apply deferred FK constraints & run post-migration validation
+        const idRegistry = new SqliteIdMappingRegistry(
+          join(this.config.dataDir, `${data.cloneRunId}.ids.sqlite`),
+        );
+        const checkpointStore = new SqliteCheckpointStore(
+          join(this.config.dataDir, `${data.cloneRunId}.checkpoints.sqlite`),
+        );
+        await idRegistry.init();
+        await checkpointStore.init();
+
+        try {
+          const summary = await this.runtime.withConnection(
+            data.sourceConfig,
+            async (sourceAdapter) =>
+              this.runtime.withConnection(data.targetConfig, async (targetAdapter) => {
+                const preRes = await targetAdapter.executeDdlStatements(
+                  ddlPlan.preDataStatements,
+                );
+                let totalDdlExecuted = preRes.executedCount;
+
+                const targetSchemaPreFk = await targetAdapter.inspectSchema();
+                // Since FK constraints are deferred until after data copy, strip FKs from the
+                // copy-phase source view so even self-referencing or cyclic SaaS tables clone cleanly.
+                const copySourceSchema: NormalizedSchema = {
+                  ...filteredSourceSchema,
+                  tables: filteredSourceSchema.tables.map((t) => ({ ...t, foreignKeys: [] })),
+                };
+                const mapping = generateDefaultMapping(copySourceSchema, targetSchemaPreFk);
+                const plan = buildMigrationPlan(copySourceSchema, targetSchemaPreFk, mapping, {
+                  planId: data.cloneRunId,
+                  mode: 'execute',
+                  batchSize: data.options.batchSize ?? DEFAULT_MIGRATION_BATCH_SIZE,
+                });
+
+                const execution = await this.executor.execute(plan, sourceAdapter, targetAdapter, {
+                  idMappingRegistry: idRegistry,
+                  checkpointStore,
+                  batchRetry: { maxAttempts: 3, baseDelayMs: 250 },
+                  onProgress: (ev) => {
+                    void this.reportProgress(task.taskId, ev).catch(() => undefined);
+                  },
+                });
+
+                if (
+                  execution.status === 'completed' &&
+                  ddlPlan.postDataForeignKeyStatements.length > 0
+                ) {
+                  const postRes = await targetAdapter.executeDdlStatements(
+                    ddlPlan.postDataForeignKeyStatements,
+                  );
+                  totalDdlExecuted += postRes.executedCount;
+                }
+
+                const finalTargetSchema = await targetAdapter.inspectSchema();
+                const validation =
+                  execution.status === 'completed'
+                    ? await validateMigration({
+                        plan,
+                        execution,
+                        sourceAdapter,
+                        targetAdapter,
+                        targetSchema: finalTargetSchema,
+                      })
+                    : undefined;
+
+                const migrationReport = generateMigrationReport(plan, execution, validation);
+                return {
+                  mode: 'schema_and_data' as const,
+                  tablesCreated: ddlPlan.tablesIncluded.length,
+                  ddlStatementsExecuted: totalDdlExecuted,
+                  targetSchema: finalTargetSchema,
+                  migrationReport,
+                };
+              }),
+          );
+
+          await this.completeTask(task.taskId, {
+            ok: true,
+            result: { type: 'CLONE_DATABASE', summary },
           });
         } finally {
           await idRegistry.close();

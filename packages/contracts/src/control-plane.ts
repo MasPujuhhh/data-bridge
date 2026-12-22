@@ -13,7 +13,43 @@ import type {
 import type { MigrationReport } from './production.js';
 import type { NormalizedSchema, SchemaInspectionOptions } from './schema.js';
 
-export type AgentTaskType = 'TEST_CONNECTION' | 'INSPECT_SCHEMA' | 'RUN_MIGRATION';
+export type AgentTaskType =
+  | 'TEST_CONNECTION'
+  | 'INSPECT_SCHEMA'
+  | 'RUN_MIGRATION'
+  | 'CLONE_DATABASE';
+
+export type CloneMode = 'schema_only' | 'schema_and_data';
+
+export interface CloneOptions {
+  readonly mode: CloneMode;
+  readonly targetSchema?: string;
+  readonly includeTables?: readonly string[];
+  readonly excludeTables?: readonly string[];
+  readonly includeForeignKeys?: boolean;
+  readonly includeIndexes?: boolean;
+  readonly batchSize?: number;
+}
+
+export interface GeneratedDdlPlan {
+  readonly targetEngine: DatabaseEngine;
+  readonly targetSchema: string;
+  readonly tablesIncluded: readonly string[];
+  readonly preDataStatements: readonly string[];
+  readonly postDataForeignKeyStatements: readonly string[];
+  readonly allStatements: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export interface CloneDatabaseTaskPayload {
+  readonly cloneRunId: string;
+  readonly sourceConnectionId: string;
+  readonly targetConnectionId: string;
+  readonly sourceConfig: DatabaseConnectionConfig;
+  readonly targetConfig: DatabaseConnectionConfig;
+  readonly sourceSchema: NormalizedSchema;
+  readonly options: CloneOptions;
+}
 
 export type AgentTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -75,7 +111,8 @@ export interface RunMigrationTaskPayload {
 export type AgentTaskPayload =
   | { readonly type: 'TEST_CONNECTION'; readonly data: TestConnectionTaskPayload }
   | { readonly type: 'INSPECT_SCHEMA'; readonly data: InspectSchemaTaskPayload }
-  | { readonly type: 'RUN_MIGRATION'; readonly data: RunMigrationTaskPayload };
+  | { readonly type: 'RUN_MIGRATION'; readonly data: RunMigrationTaskPayload }
+  | { readonly type: 'CLONE_DATABASE'; readonly data: CloneDatabaseTaskPayload };
 
 export interface ClaimedAgentTask {
   readonly taskId: string;
@@ -85,10 +122,19 @@ export interface ClaimedAgentTask {
   readonly createdAt: string;
 }
 
+export interface CloneExecutionSummary {
+  readonly mode: CloneMode;
+  readonly tablesCreated: number;
+  readonly ddlStatementsExecuted: number;
+  readonly targetSchema: NormalizedSchema;
+  readonly migrationReport?: MigrationReport;
+}
+
 export type AgentTaskResultPayload =
   | { readonly type: 'TEST_CONNECTION'; readonly result: ConnectionTestResult }
   | { readonly type: 'INSPECT_SCHEMA'; readonly schema: NormalizedSchema }
-  | { readonly type: 'RUN_MIGRATION'; readonly report: MigrationReport; readonly plan: MigrationPlan };
+  | { readonly type: 'RUN_MIGRATION'; readonly report: MigrationReport; readonly plan: MigrationPlan }
+  | { readonly type: 'CLONE_DATABASE'; readonly summary: CloneExecutionSummary };
 
 export interface AgentTaskCompleteRequest {
   readonly ok: boolean;

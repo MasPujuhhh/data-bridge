@@ -47,6 +47,9 @@ importers:
       '@databridge/migration-planner':
         specifier: workspace:*
         version: link:../../packages/migration-planner
+      '@databridge/schema-engine':
+        specifier: workspace:*
+        version: link:../../packages/schema-engine
       '@databridge/validators':
         specifier: workspace:*
         version: link:../../packages/validators

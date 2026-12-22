@@ -1,8 +1,10 @@
 import type {
   AgentSummaryDto,
   AuditLogDto,
+  CloneOptions,
   ConnectionSummaryDto,
   DatabaseConnectionConfig,
+  GeneratedDdlPlan,
   MappingPreview,
   MigrationExecutionMode,
   MigrationPlan,
@@ -107,4 +109,32 @@ export const apiClient = {
 
   listMigrations: () => request<MigrationRunDto[]>('/migrations'),
   listAuditLogs: () => request<AuditLogDto[]>('/audit-logs'),
+
+  previewClone: (
+    projectId: string,
+    body: {
+      sourceConnectionId: string;
+      targetConnectionId: string;
+      options: CloneOptions;
+    },
+  ) =>
+    request<GeneratedDdlPlan>(`/projects/${projectId}/clone/preview`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createClone: (
+    projectId: string,
+    body: {
+      name?: string;
+      sourceConnectionId: string;
+      targetConnectionId: string;
+      options: CloneOptions;
+      confirmCloneExecution: boolean;
+    },
+  ) =>
+    request<MigrationRunDto>(`/projects/${projectId}/clone`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

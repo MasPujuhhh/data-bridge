@@ -20,8 +20,10 @@ import type {
 } from '@databridge/contracts';
 import {
   ControlPlaneService,
+  type CreateCloneInput,
   type CreateConnectionInput,
   type CreateMigrationInput,
+  type PreviewCloneInput,
 } from './control-plane.service.js';
 
 @Controller()
@@ -147,6 +149,24 @@ export class ControlPlaneController {
   @Get('migrations/:id')
   public getMigration(@Param('id') id: string) {
     return this.service.getMigration(id);
+  }
+
+  // ---- Database Cloning ----
+
+  @Post('projects/:projectId/clone/preview')
+  public previewClone(
+    @Param('projectId') projectId: string,
+    @Body() body: PreviewCloneInput,
+  ) {
+    return this.service.previewClone(projectId, body);
+  }
+
+  @Post('projects/:projectId/clone')
+  public createClone(
+    @Param('projectId') projectId: string,
+    @Body() body: CreateCloneInput,
+  ) {
+    return this.service.createAndEnqueueClone(projectId, body);
   }
 
   // ---- Agents ----

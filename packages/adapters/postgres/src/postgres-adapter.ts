@@ -383,6 +383,37 @@ export class PostgresAdapter implements DatabaseAdapter {
     }
   }
 
+  public async executeDdlStatements(
+    statements: readonly string[],
+  ): Promise<{ readonly executedCount: number }> {
+    const pool = this.ensurePool();
+    if (statements.length === 0) {
+      return { executedCount: 0 };
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let executedCount = 0;
+      for (const sql of statements) {
+        const trimmed = sql.trim();
+        if (!trimmed) continue;
+        await client.query(trimmed);
+        executedCount++;
+      }
+      await client.query('COMMIT');
+      return { executedCount };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to execute DDL on PostgreSQL: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      client.release();
+    }
+  }
+
   public async testConnection(): Promise<ConnectionTestResult> {
     const startedAt = performance.now();
     try {

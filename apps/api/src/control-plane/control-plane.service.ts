@@ -13,10 +13,12 @@ import {
   type AgentTaskPayload,
   type AuditLogDto,
   type ClaimedAgentTask,
+  type CloneOptions,
   type ConnectionSummaryDto,
   type ConnectionTestResult,
   type DatabaseConnectionConfig,
   type DatabaseEngine,
+  type GeneratedDdlPlan,
   type MappingPreview,
   type MigrationExecutionMode,
   type MigrationPlan,
@@ -28,7 +30,11 @@ import {
   type SchemaMappingConfig,
 } from '@databridge/contracts';
 import { buildMigrationPlan } from '@databridge/migration-planner';
-import { generateDefaultMapping, previewSchemaMapping } from '@databridge/schema-engine';
+import {
+  generateDefaultMapping,
+  generateTargetDdl,
+  previewSchemaMapping,
+} from '@databridge/schema-engine';
 import { CryptoService } from '../security/crypto.service.js';
 import { MetadataStore, type StoredAgent, type StoredConnection } from '../store/metadata.store.js';
 
@@ -50,6 +56,17 @@ export interface CreateMigrationInput {
   readonly resume?: boolean;
   /** Required explicitly as `true` when `mode === 'execute'` (Security Requirement 12). */
   readonly confirmDestructiveExecution?: boolean;
+}
+
+export interface PreviewCloneInput {
+  readonly sourceConnectionId: string;
+  readonly targetConnectionId: string;
+  readonly options: CloneOptions;
+}
+
+export interface CreateCloneInput extends PreviewCloneInput {
+  readonly name?: string;
+  readonly confirmCloneExecution?: boolean;
 }
 
 @Injectable()
@@ -334,6 +351,105 @@ export class ControlPlaneService {
     return run;
   }
 
+  // ---- Database Cloning (Schema Only or Schema + Existing Data) ----
+
+  public previewClone(projectId: string, input: PreviewCloneInput): GeneratedDdlPlan {
+    this.getProject(projectId);
+    const srcConn = this.requireProjectConnection(projectId, input.sourceConnectionId);
+    const tgtConn = this.requireProjectConnection(projectId, input.targetConnectionId);
+    const sourceSchema = this.getInspectedSchema(srcConn.id);
+
+    const targetSchemaName =
+      input.options.targetSchema?.trim() ||
+      (tgtConn.engine === 'postgres' ? 'public' : tgtConn.databaseName);
+
+    return generateTargetDdl(sourceSchema, {
+      targetEngine: tgtConn.engine,
+      targetSchema: targetSchemaName,
+      includeTables: input.options.includeTables,
+      excludeTables: input.options.excludeTables,
+      includeForeignKeys: input.options.includeForeignKeys,
+      includeIndexes: input.options.includeIndexes,
+    });
+  }
+
+  public createAndEnqueueClone(projectId: string, input: CreateCloneInput): MigrationRunDto {
+    this.getProject(projectId);
+    if (input.confirmCloneExecution !== true) {
+      throw new BadRequestException(
+        'Explicit approval (confirmCloneExecution: true) is required before cloning into a target database.',
+      );
+    }
+
+    const srcConn = this.requireProjectConnection(projectId, input.sourceConnectionId);
+    const tgtConn = this.requireProjectConnection(projectId, input.targetConnectionId);
+    const sourceSchema = this.getInspectedSchema(srcConn.id);
+
+    const ddlPreview = this.previewClone(projectId, input);
+    if (ddlPreview.tablesIncluded.length === 0) {
+      throw new BadRequestException('No source tables selected for cloning.');
+    }
+
+    const batchSize = input.options.batchSize ?? DEFAULT_MIGRATION_BATCH_SIZE;
+    const runName =
+      input.name?.trim() ||
+      `Clone (${input.options.mode === 'schema_only' ? 'Schema Only' : 'Schema + Data'}): ${srcConn.name} -> ${tgtConn.name}`;
+
+    const run = this.store.createMigrationRun({
+      projectId,
+      name: runName,
+      sourceConnectionId: srcConn.id,
+      targetConnectionId: tgtConn.id,
+      mode: 'execute',
+      batchSize,
+      mappingJson: JSON.stringify({ cloneOptions: input.options }),
+    });
+
+    const payload: AgentTaskPayload = {
+      type: 'CLONE_DATABASE',
+      data: {
+        cloneRunId: run.id,
+        sourceConnectionId: srcConn.id,
+        targetConnectionId: tgtConn.id,
+        sourceConfig: this.decryptConnectionConfig(srcConn),
+        targetConfig: this.decryptConnectionConfig(tgtConn),
+        sourceSchema,
+        options: {
+          ...input.options,
+          targetSchema: ddlPreview.targetSchema,
+          batchSize,
+        },
+      },
+    };
+
+    const task = this.store.enqueueTask({
+      projectId,
+      type: 'CLONE_DATABASE',
+      payloadJson: JSON.stringify(payload),
+    });
+    this.store.attachTaskToMigrationRun(run.id, task.id);
+
+    this.store.appendAuditLog({
+      projectId,
+      actor: 'operator',
+      action:
+        input.options.mode === 'schema_only'
+          ? 'CLONE_SCHEMA_ONLY_QUEUED'
+          : 'CLONE_SCHEMA_AND_DATA_QUEUED',
+      resourceType: 'migration_run',
+      resourceId: run.id,
+      metadata: {
+        mode: input.options.mode,
+        tablesCount: ddlPreview.tablesIncluded.length,
+        sourceConnectionId: srcConn.id,
+        targetConnectionId: tgtConn.id,
+        taskId: task.id,
+      },
+    });
+
+    return this.store.getMigrationRun(run.id)!;
+  }
+
   // ---- Agents (Outbound Authenticated Protocol) ----
 
   public registerAgent(input: {
@@ -458,6 +574,23 @@ export class ControlPlaneService {
           body.result.report,
           null,
         );
+      } else if (body.result.type === 'CLONE_DATABASE' && payload.type === 'CLONE_DATABASE') {
+        // Automatically refresh target connection schema snapshot after cloning!
+        this.store.updateConnectionSchema(
+          payload.data.targetConnectionId,
+          body.result.summary.targetSchema,
+        );
+        const report = body.result.summary.migrationReport ?? null;
+        const finalStatus =
+          report && report.verdict !== 'SUCCESS' && report.verdict !== 'DRY_RUN_PASSED'
+            ? 'failed'
+            : 'completed';
+        this.store.completeMigrationRun(
+          payload.data.cloneRunId,
+          finalStatus,
+          report,
+          null,
+        );
       }
     } else if (!body.ok && payload.type === 'RUN_MIGRATION') {
       this.store.completeMigrationRun(
@@ -465,6 +598,13 @@ export class ControlPlaneService {
         'failed',
         null,
         body.error ?? 'Agent task failed.',
+      );
+    } else if (!body.ok && payload.type === 'CLONE_DATABASE') {
+      this.store.completeMigrationRun(
+        payload.data.cloneRunId,
+        'failed',
+        null,
+        body.error ?? 'Clone task failed.',
       );
     }
 

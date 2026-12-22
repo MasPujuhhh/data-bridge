@@ -10,7 +10,9 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "test:integration": "vitest run --config vitest.integration.config.ts",
-    "clean": "turbo run clean"
+    "clean": "turbo run clean",
+    "api": "pnpm --filter @databridge/api start",
+    "web": "pnpm --filter @databridge/web dev"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

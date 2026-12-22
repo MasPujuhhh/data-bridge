@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Copy,
   Database,
   Eye,
   GitBranch,
@@ -22,9 +23,11 @@ import {
 import type {
   AgentSummaryDto,
   AuditLogDto,
+  CloneMode,
   ConflictResolutionPolicy,
   ConnectionSummaryDto,
   DatabaseEngine,
+  GeneratedDdlPlan,
   MappingPreview,
   MergeMatchingStrategy,
   MigrationExecutionMode,
@@ -45,7 +48,7 @@ import {
 } from '@/lib/sample-schemas';
 import { Badge, Button, Card } from './ui';
 
-type TabKey = 'overview' | 'connections' | 'mapper' | 'runs';
+type TabKey = 'overview' | 'connections' | 'clone' | 'mapper' | 'runs';
 
 const TRANSFORM_OPTIONS: readonly TransformationType[] = [
   'identity',
@@ -125,6 +128,20 @@ export function DataBridgeWorkbench() {
 
   // Selected Migration Run detail viewer
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+
+  // Database Cloning state (schema_only OR schema_and_data)
+  const [cloneSourceConnId, setCloneSourceConnId] = useState<string>('');
+  const [cloneTargetConnId, setCloneTargetConnId] = useState<string>('');
+  const [cloneMode, setCloneMode] = useState<CloneMode>('schema_only');
+  const [cloneTargetSchema, setCloneTargetSchema] = useState<string>('public');
+  const [cloneIncludeFks, setCloneIncludeFks] = useState<boolean>(true);
+  const [cloneIncludeIndexes, setCloneIncludeIndexes] = useState<boolean>(true);
+  const [cloneBatchSize, setCloneBatchSize] = useState<number>(500);
+  const [cloneSourceTables, setCloneSourceTables] = useState<string[]>([]);
+  const [cloneSelectedTables, setCloneSelectedTables] = useState<string[]>([]);
+  const [cloneDdlPreview, setCloneDdlPreview] = useState<GeneratedDdlPlan | null>(null);
+  const [cloneConfirm, setCloneConfirm] = useState<boolean>(false);
+  const [cloneRunning, setCloneRunning] = useState<boolean>(false);
 
   const evaluation = useMemo<{ preview: MappingPreview; plan: MigrationPlan }>(() => {
     const preview = previewSchemaMapping(sourceSchema, targetSchema, mapping);
@@ -363,6 +380,96 @@ export function DataBridgeWorkbench() {
     }
   }
 
+  async function handleLoadCloneSourceTables(srcId: string) {
+    setCloneSourceConnId(srcId);
+    setCloneDdlPreview(null);
+    setCloneConfirm(false);
+    if (!srcId) {
+      setCloneSourceTables([]);
+      setCloneSelectedTables([]);
+      return;
+    }
+    try {
+      const schema = await apiClient.getConnectionSchema(srcId);
+      const names = schema.tables.map((t) => t.name);
+      setCloneSourceTables(names);
+      // Exclude _prisma_migrations by default if present, user can toggle any table freely
+      setCloneSelectedTables(names.filter((n) => n !== '_prisma_migrations'));
+    } catch (error) {
+      setStatusMessage(
+        `Inspect source connection first before cloning: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async function handlePreviewClone() {
+    if (!selectedProjectId || !cloneSourceConnId || !cloneTargetConnId) {
+      setStatusMessage('Select both Source and Target connections for cloning.');
+      return;
+    }
+    try {
+      const ddl = await apiClient.previewClone(selectedProjectId, {
+        sourceConnectionId: cloneSourceConnId,
+        targetConnectionId: cloneTargetConnId,
+        options: {
+          mode: cloneMode,
+          targetSchema: cloneTargetSchema.trim() || undefined,
+          includeTables: cloneSelectedTables,
+          includeForeignKeys: cloneIncludeFks,
+          includeIndexes: cloneIncludeIndexes,
+          batchSize: cloneBatchSize,
+        },
+      });
+      setCloneDdlPreview(ddl);
+      setStatusMessage(
+        `Generated ${ddl.allStatements.length} DDL statement(s) for ${ddl.tablesIncluded.length} table(s). Review SQL below before running.`,
+      );
+    } catch (error) {
+      setStatusMessage(
+        `Clone preview failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async function handleRunClone() {
+    if (!selectedProjectId || !cloneSourceConnId || !cloneTargetConnId || !cloneConfirm) {
+      return;
+    }
+    setCloneRunning(true);
+    try {
+      const run = await apiClient.createClone(selectedProjectId, {
+        sourceConnectionId: cloneSourceConnId,
+        targetConnectionId: cloneTargetConnId,
+        options: {
+          mode: cloneMode,
+          targetSchema: cloneTargetSchema.trim() || undefined,
+          includeTables: cloneSelectedTables,
+          includeForeignKeys: cloneIncludeFks,
+          includeIndexes: cloneIncludeIndexes,
+          batchSize: cloneBatchSize,
+        },
+        confirmCloneExecution: true,
+      });
+      setSelectedRunId(run.id);
+      setCloneConfirm(false);
+      if (run.taskId) {
+        await pollTaskUntilDone(
+          run.taskId,
+          `Clone (${cloneMode === 'schema_only' ? 'Table Only' : 'Schema + Existing Data'})`,
+        );
+      } else {
+        await refreshControlPlane();
+      }
+      setActiveTab('runs');
+    } catch (error) {
+      setStatusMessage(
+        `Clone dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      setCloneRunning(false);
+    }
+  }
+
   function toggleIgnoreTable(tableIdx: number) {
     setMapping((prev) => ({
       ...prev,
@@ -532,8 +639,9 @@ export function DataBridgeWorkbench() {
           [
             ['overview', '1. Projects & Local Agents', Server],
             ['connections', '2. Database Connections & Inspector', Database],
-            ['mapper', '3. Schema Mapper & Plan Preview', GitBranch],
-            ['runs', '4. Migration Runs & Reports', ShieldCheck],
+            ['clone', '3. Clone Database (Table / +Data)', Copy],
+            ['mapper', '4. Schema Mapper & Plan Preview', GitBranch],
+            ['runs', '5. Migration Runs & Reports', ShieldCheck],
           ] as const
         ).map(([key, label, Icon]) => (
           <button
@@ -1111,7 +1219,248 @@ export function DataBridgeWorkbench() {
         </div>
       )}
 
-      {/* TAB 3: INTERACTIVE SCHEMA MAPPER & PLAN PREVIEW */}
+      {/* TAB 3: CLONE DATABASE (SCHEMA ONLY OR SCHEMA + EXISTING DATA) */}
+      {activeTab === 'clone' && (
+        <div className="space-y-6">
+          <Card>
+            <div className="mb-4 border-b border-slate-800 pb-3">
+              <h2 className="text-base font-semibold text-white">
+                Clone Database — Table Only atau Schema + Existing Data
+              </h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Otomatis generate DDL target dari schema Source yang sudah di-inspect. Pilih{' '}
+                <strong>Table / Schema Only</strong> untuk menyalin struktur tabel saja, atau{' '}
+                <strong>Schema + Existing Data</strong> untuk membuat tabel sekaligus menyalin
+                seluruh data per-batch dengan validasi pasca-clone.
+              </p>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">
+                  Source Connection (Inspected)
+                </label>
+                <select
+                  value={cloneSourceConnId}
+                  onChange={(e) => void handleLoadCloneSourceTables(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">-- Select Source --</option>
+                  {inspectedConnections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.config.engine}/{c.config.database})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Target Connection</label>
+                <select
+                  value={cloneTargetConnId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setCloneTargetConnId(id);
+                    setCloneDdlPreview(null);
+                    const tgt = connections.find((c) => c.id === id);
+                    if (tgt) {
+                      setCloneTargetSchema(
+                        tgt.config.engine === 'postgres' ? 'public' : tgt.config.database,
+                      );
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">-- Select Target --</option>
+                  {connections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.config.engine}/{c.config.database})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Clone Mode</label>
+                <select
+                  value={cloneMode}
+                  onChange={(e) => setCloneMode(e.target.value as CloneMode)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="schema_only">Table / Schema Only (0 data)</option>
+                  <option value="schema_and_data">Schema + Existing Data</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">
+                  Target Schema / Database
+                </label>
+                <input
+                  value={cloneTargetSchema}
+                  onChange={(e) => setCloneTargetSchema(e.target.value)}
+                  placeholder="public"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center gap-5 text-xs text-slate-300">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={cloneIncludeFks}
+                  onChange={(e) => setCloneIncludeFks(e.target.checked)}
+                />
+                Include Foreign Keys
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={cloneIncludeIndexes}
+                  onChange={(e) => setCloneIncludeIndexes(e.target.checked)}
+                />
+                Include Indexes
+              </label>
+              {cloneMode === 'schema_and_data' && (
+                <label className="flex items-center gap-2">
+                  <span>Batch Size:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={cloneBatchSize}
+                    onChange={(e) => setCloneBatchSize(Math.max(1, Number(e.target.value) || 500))}
+                    className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-white"
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Table Selector */}
+            {cloneSourceTables.length > 0 && (
+              <div className="mt-5 border-t border-slate-800 pt-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-300">
+                    Tables to Clone ({cloneSelectedTables.length} / {cloneSourceTables.length})
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="secondary"
+                      className="px-2.5 py-1 text-xs"
+                      onClick={() => setCloneSelectedTables([...cloneSourceTables])}
+                    >
+                      Select All
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      className="px-2.5 py-1 text-xs"
+                      onClick={() => setCloneSelectedTables([])}
+                    >
+                      Clear
+                    </Button>
+                  </div>
+                </div>
+                <div className="grid max-h-52 gap-2 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/70 p-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {cloneSourceTables.map((tableName) => {
+                    const checked = cloneSelectedTables.includes(tableName);
+                    return (
+                      <label
+                        key={tableName}
+                        className="flex cursor-pointer items-center gap-2 truncate font-mono text-xs text-slate-200"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setCloneSelectedTables((prev) =>
+                              checked ? prev.filter((t) => t !== tableName) : [...prev, tableName],
+                            )
+                          }
+                        />
+                        <span className="truncate">{tableName}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <Button
+                variant="primary"
+                disabled={
+                  !cloneSourceConnId || !cloneTargetConnId || cloneSelectedTables.length === 0
+                }
+                onClick={() => void handlePreviewClone()}
+              >
+                <Eye className="h-4 w-4" />
+                Generate &amp; Preview Target DDL
+              </Button>
+            </div>
+          </Card>
+
+          {/* Generated DDL Preview + Execution Approval */}
+          {cloneDdlPreview && (
+            <Card>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">
+                    Generated DDL Preview ({cloneDdlPreview.targetEngine} →{' '}
+                    {cloneDdlPreview.targetSchema})
+                  </h3>
+                  <p className="font-mono text-xs text-slate-400">
+                    {cloneDdlPreview.tablesIncluded.length} table(s) ·{' '}
+                    {cloneDdlPreview.preDataStatements.length} pre-data DDL ·{' '}
+                    {cloneDdlPreview.postDataForeignKeyStatements.length} FK constraints
+                  </p>
+                </div>
+                <Badge variant={cloneMode === 'schema_only' ? 'info' : 'warning'}>
+                  {cloneMode === 'schema_only' ? 'Table Only' : 'Schema + Existing Data'}
+                </Badge>
+              </div>
+
+              {cloneDdlPreview.warnings.length > 0 && (
+                <ul className="mb-3 space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  {cloneDdlPreview.warnings.map((w, i) => (
+                    <li key={i}>⚠ {w}</li>
+                  ))}
+                </ul>
+              )}
+
+              <pre className="mb-4 max-h-80 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-xs text-emerald-300">
+                {cloneDdlPreview.allStatements.join('\n\n')}
+              </pre>
+
+              <label className="mb-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <input
+                  type="checkbox"
+                  checked={cloneConfirm}
+                  onChange={(e) => setCloneConfirm(e.target.checked)}
+                />
+                Saya menyetujui eksekusi DDL
+                {cloneMode === 'schema_and_data' ? ' dan penyalinan data eksisting' : ' saja'} ke
+                database target yang dipilih.
+              </label>
+
+              <Button
+                variant={cloneMode === 'schema_and_data' ? 'danger' : 'primary'}
+                disabled={!cloneConfirm || cloneRunning}
+                onClick={() => void handleRunClone()}
+              >
+                <Play className="h-4 w-4" />
+                {cloneRunning
+                  ? 'Running Clone on Local Agent...'
+                  : cloneMode === 'schema_only'
+                    ? 'Execute Clone (Table Only)'
+                    : 'Execute Clone (Schema + Existing Data)'}
+              </Button>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: INTERACTIVE SCHEMA MAPPER & PLAN PREVIEW */}
       {activeTab === 'mapper' && (
         <div className="space-y-6">
           {/* Source & Target Picker Bar */}

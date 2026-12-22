@@ -61,6 +61,7 @@ function createMemoryAdapter(sourceRows: readonly RowRecord[]): {
     }),
     findExistingByKeys: vi.fn(async () => []),
     updateBatch: vi.fn(async () => ({ rowsUpdated: 0 })),
+    executeDdlStatements: vi.fn(async () => ({ executedCount: 0 })),
   };
 
   return { adapter, writtenBatches };

@@ -271,6 +271,34 @@ export class MySqlAdapter implements DatabaseAdapter {
     }
   }
 
+  public async executeDdlStatements(
+    statements: readonly string[],
+  ): Promise<{ readonly executedCount: number }> {
+    const pool = this.ensurePool();
+    if (statements.length === 0) {
+      return { executedCount: 0 };
+    }
+    const connection = await pool.getConnection();
+    try {
+      let executedCount = 0;
+      for (const sql of statements) {
+        const trimmed = sql.trim();
+        if (!trimmed) continue;
+        await connection.query({ sql: trimmed, timeout: this.queryTimeoutMs });
+        executedCount++;
+      }
+      return { executedCount };
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      throw new BatchIoError(
+        `Failed to execute DDL on ${this.engine}: ${sanitizeErrorMessage(rawMessage, [this.config.password])}`,
+        { cause: error },
+      );
+    } finally {
+      connection.release();
+    }
+  }
+
   public async testConnection(): Promise<ConnectionTestResult> {
     const startedAt = performance.now();
     try {

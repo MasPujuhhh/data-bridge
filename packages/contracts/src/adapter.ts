@@ -33,6 +33,7 @@ export interface DatabaseAdapter {
   writeBatch(request: BatchWriteRequest): Promise<BatchWriteResult>;
   findExistingByKeys(request: BatchLookupRequest): Promise<Record<string, unknown>[]>;
   updateBatch(request: BatchUpdateRequest): Promise<BatchUpdateResult>;
+  executeDdlStatements(statements: readonly string[]): Promise<{ readonly executedCount: number }>;
 }
 
 export interface AdapterFactory {

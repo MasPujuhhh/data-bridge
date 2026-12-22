@@ -91,6 +91,7 @@ function createStatefulAdapter(initialTables: Record<string, RowRecord[]>): {
       }
       return { rowsUpdated: updated };
     }),
+    executeDdlStatements: vi.fn(async () => ({ executedCount: 0 })),
   };
 
   return { adapter, tables };
