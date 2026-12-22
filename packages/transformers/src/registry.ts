@@ -4,6 +4,12 @@ import {
   type TransformationSpec,
   type TransformationType,
 } from '@databridge/contracts';
+import {
+  generateCuid2,
+  generateUuidV4,
+  generateUuidV5,
+  isValidUuidString,
+} from './id-generators.js';
 
 export interface TransformationContext {
   readonly sourceTable: string;
@@ -12,12 +18,16 @@ export interface TransformationContext {
   readonly sourceColumns: readonly string[];
   readonly sourceRow: Readonly<RowRecord>;
   readonly defaultValue?: unknown;
+  /**
+   * When an ID Mapping Registry already has a mapped target ID for this row
+   * (e.g. from retry/resume or an existing-record match in Merge Engine),
+   * ID-generating transformers MUST reuse it instead of generating a new ID.
+   */
+  readonly existingTargetId?: string;
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
 export type TransformerFn = (input: unknown, context: TransformationContext) => unknown;
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -148,7 +158,7 @@ export const stringToUuidTransformer: TransformerFn = (input, context) => {
     );
   }
   const trimmed = input.trim();
-  if (!UUID_REGEX.test(trimmed)) {
+  if (!isValidUuidString(trimmed)) {
     throw new TransformationError(
       `Invalid UUID string "${trimmed}" for column "${context.targetColumn}".`,
     );
@@ -251,13 +261,82 @@ export const customExpressionTransformer: TransformerFn = (input, context) => {
   }
 };
 
-function createIdentityRegistryRequiredStub(type: TransformationType): TransformerFn {
-  return (_input, context) => {
+/**
+ * Generates a new UUID v4 (or reuses `context.existingTargetId` on retry/resume/merge).
+ */
+export const generateUuidTransformer: TransformerFn = (_input, context) => {
+  if (context.existingTargetId) {
+    return context.existingTargetId;
+  }
+  return generateUuidV4();
+};
+
+/**
+ * Generates a new CUID2 (or reuses `context.existingTargetId` on retry/resume/merge).
+ */
+export const generateCuidTransformer: TransformerFn = (_input, context) => {
+  if (context.existingTargetId) {
+    return context.existingTargetId;
+  }
+  const length = typeof context.params?.length === 'number' ? context.params.length : 24;
+  return generateCuid2(length);
+};
+
+/**
+ * Converts an integer ID (number, bigint, or numeric string) into a UUID.
+ * - Reuses `context.existingTargetId` if already mapped.
+ * - Supports deterministic UUID v5 when `params.deterministic === true` (scoped by sourceTable + value).
+ * - Otherwise generates a fresh UUID v4 to be persisted in the ID Mapping Registry.
+ */
+export const intToUuidTransformer: TransformerFn = (input, context) => {
+  if (input === null || input === undefined) {
+    return input;
+  }
+
+  const isValidInt =
+    (typeof input === 'number' && Number.isInteger(input)) ||
+    typeof input === 'bigint' ||
+    (typeof input === 'string' && /^-?\d+$/.test(input.trim()));
+
+  if (!isValidInt) {
     throw new TransformationError(
-      `Transformation "${type}" on "${context.targetTable}.${context.targetColumn}" requires a durable ID Mapping Registry (Sprint 4) so foreign keys stay consistent.`,
+      `Transformation "int_to_uuid" on column "${context.targetColumn}" expects an integer value, received "${String(input)}".`,
     );
-  };
-}
+  }
+
+  if (context.existingTargetId) {
+    return context.existingTargetId;
+  }
+
+  if (context.params?.deterministic === true) {
+    const namespace =
+      typeof context.params.namespace === 'string' ? context.params.namespace : undefined;
+    const seed = `${context.sourceTable}:${String(input).trim()}`;
+    return generateUuidV5(seed, namespace);
+  }
+
+  return generateUuidV4();
+};
+
+/**
+ * Maps an existing valid UUID string into a CUID2 identifier.
+ * Validates the input UUID and reuses `context.existingTargetId` when already mapped.
+ */
+export const uuidToCuidTransformer: TransformerFn = (input, context) => {
+  if (input === null || input === undefined) {
+    return input;
+  }
+  if (typeof input !== 'string' || !isValidUuidString(input)) {
+    throw new TransformationError(
+      `Transformation "uuid_to_cuid" on column "${context.targetColumn}" expects a valid UUID string, received "${String(input)}".`,
+    );
+  }
+  if (context.existingTargetId) {
+    return context.existingTargetId;
+  }
+  const length = typeof context.params?.length === 'number' ? context.params.length : 24;
+  return generateCuid2(length);
+};
 
 export class TransformationRegistry {
   private readonly handlers = new Map<TransformationType, TransformerFn>();
@@ -300,11 +379,9 @@ export function createDefaultTransformationRegistry(): TransformationRegistry {
   registry.register('date_format', dateFormatTransformer);
   registry.register('string_to_uuid', stringToUuidTransformer);
   registry.register('custom_expression', customExpressionTransformer);
-
-  // Guard against accidental unmapped ID regeneration before Sprint 4 ID Mapping Registry is wired.
-  registry.register('generate_uuid', createIdentityRegistryRequiredStub('generate_uuid'));
-  registry.register('generate_cuid', createIdentityRegistryRequiredStub('generate_cuid'));
-  registry.register('int_to_uuid', createIdentityRegistryRequiredStub('int_to_uuid'));
-  registry.register('uuid_to_cuid', createIdentityRegistryRequiredStub('uuid_to_cuid'));
+  registry.register('generate_uuid', generateUuidTransformer);
+  registry.register('generate_cuid', generateCuidTransformer);
+  registry.register('int_to_uuid', intToUuidTransformer);
+  registry.register('uuid_to_cuid', uuidToCuidTransformer);
   return registry;
 }

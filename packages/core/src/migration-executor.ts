@@ -1,9 +1,14 @@
 import {
   DataBridgeError,
   MigrationPlanError,
+  canonicalizeId,
   type BatchCursor,
   type ColumnSchema,
   type DatabaseAdapter,
+  type ForeignKeyResolutionRule,
+  type IdMappingEntryInput,
+  type IdMappingRecord,
+  type IdMappingRegistry,
   type MigrationExecutionOptions,
   type MigrationExecutionResult,
   type MigrationPlan,
@@ -17,9 +22,28 @@ import {
   createDefaultTransformationRegistry,
   type TransformationRegistry,
 } from '@databridge/transformers';
+import { InMemoryIdMappingRegistry } from './id-mapping-registry.js';
 
 const DEFAULT_MAX_RECORDED_ERRORS = 100;
 const DEFAULT_DRY_RUN_SAMPLE_SIZE = 5;
+
+function coerceResolvedFkValue(
+  targetId: string,
+  targetColSchema: ColumnSchema | undefined,
+): unknown {
+  if (
+    targetColSchema &&
+    (targetColSchema.normalizedType === 'integer' ||
+      targetColSchema.normalizedType === 'smallint') &&
+    /^-?\d+$/.test(targetId)
+  ) {
+    const parsed = Number(targetId);
+    if (Number.isSafeInteger(parsed)) {
+      return parsed;
+    }
+  }
+  return targetId;
+}
 
 function validateTargetValue(
   value: unknown,
@@ -96,6 +120,27 @@ export class MigrationExecutor {
       );
     }
 
+    const planNeedsIdRegistry = plan.steps.some(
+      (s) =>
+        s.primaryKeyMapping?.registerMapping === true ||
+        (s.foreignKeyResolutions?.length ?? 0) > 0,
+    );
+
+    let idRegistry: IdMappingRegistry | undefined = options.idMappingRegistry;
+    let ownsIdRegistry = false;
+
+    if (planNeedsIdRegistry && !idRegistry) {
+      if (plan.mode === 'execute') {
+        throw new MigrationPlanError(
+          `Migration plan "${plan.planId}" requires a durable IdMappingRegistry in "execute" mode to preserve primary key / foreign key integrity.`,
+        );
+      }
+      // Ephemeral in-memory registry strictly for dry-run simulation
+      idRegistry = new InMemoryIdMappingRegistry();
+      await idRegistry.init();
+      ownsIdRegistry = true;
+    }
+
     const stopOnError = options.stopOnError ?? true;
     const maxRecordedErrors = options.maxRecordedErrors ?? DEFAULT_MAX_RECORDED_ERRORS;
     const dryRunSampleSize = options.dryRunSampleSize ?? DEFAULT_DRY_RUN_SAMPLE_SIZE;
@@ -105,37 +150,44 @@ export class MigrationExecutor {
     const tableResults: TableExecutionResult[] = [];
     let overallStatus: 'completed' | 'failed' | 'cancelled' = 'completed';
 
-    for (const step of plan.steps) {
-      if (options.signal?.aborted) {
-        overallStatus = 'cancelled';
-        break;
-      }
-
-      const tableResult = await this.executeTableStep(
-        plan,
-        step,
-        sourceAdapter,
-        targetAdapter,
-        {
-          stopOnError,
-          maxRecordedErrors,
-          dryRunSampleSize,
-          signal: options.signal,
-          onProgress: options.onProgress,
-        },
-      );
-
-      tableResults.push(tableResult);
-
-      if (tableResult.status === 'cancelled') {
-        overallStatus = 'cancelled';
-        break;
-      }
-      if (tableResult.status === 'failed') {
-        overallStatus = 'failed';
-        if (stopOnError) {
+    try {
+      for (const step of plan.steps) {
+        if (options.signal?.aborted) {
+          overallStatus = 'cancelled';
           break;
         }
+
+        const tableResult = await this.executeTableStep(
+          plan,
+          step,
+          sourceAdapter,
+          targetAdapter,
+          {
+            stopOnError,
+            maxRecordedErrors,
+            dryRunSampleSize,
+            idRegistry,
+            signal: options.signal,
+            onProgress: options.onProgress,
+          },
+        );
+
+        tableResults.push(tableResult);
+
+        if (tableResult.status === 'cancelled') {
+          overallStatus = 'cancelled';
+          break;
+        }
+        if (tableResult.status === 'failed') {
+          overallStatus = 'failed';
+          if (stopOnError) {
+            break;
+          }
+        }
+      }
+    } finally {
+      if (ownsIdRegistry && idRegistry) {
+        await idRegistry.close();
       }
     }
 
@@ -181,6 +233,7 @@ export class MigrationExecutor {
       stopOnError: boolean;
       maxRecordedErrors: number;
       dryRunSampleSize: number;
+      idRegistry?: IdMappingRegistry;
       signal?: AbortSignal;
       onProgress?: MigrationExecutionOptions['onProgress'];
     },
@@ -199,6 +252,15 @@ export class MigrationExecutor {
 
     const errors: RowMigrationError[] = [];
     const sampleRows: RowRecord[] = [];
+
+    const fkByTargetCol = new Map<string, ForeignKeyResolutionRule>();
+    for (const fk of step.foreignKeyResolutions ?? []) {
+      fkByTargetCol.set(fk.targetColumn, fk);
+    }
+
+    const pkSpec = step.primaryKeyMapping;
+    const singleTargetPkCol =
+      pkSpec && pkSpec.targetPkColumns.length === 1 ? pkSpec.targetPkColumns[0] : undefined;
 
     let cursor: BatchCursor | undefined =
       step.paginationStrategy === 'offset_fallback'
@@ -231,52 +293,151 @@ export class MigrationExecutor {
       batchesProcessed++;
       rowsRead += readResult.rows.length;
 
+      // 1. Batch-prefetch existing PK mappings for idempotent retry/resume ID reuse
+      let existingPkMap = new Map<string, IdMappingRecord>();
+      if (pkSpec?.registerMapping && config.idRegistry && readResult.rows.length > 0) {
+        const batchSourcePkIds = readResult.rows
+          .map((row) => canonicalizeId(pkSpec.sourcePkColumns.map((c) => row[c])))
+          .filter((id) => id.length > 0);
+        if (batchSourcePkIds.length > 0) {
+          existingPkMap = await config.idRegistry.lookupBatch(
+            plan.planId,
+            sourceTableLabel,
+            batchSourcePkIds,
+          );
+        }
+      }
+
+      // 2. Batch-prefetch parent FK mappings (zero N+1 lookups)
+      const parentFkLookups = new Map<string, Map<string, IdMappingRecord>>();
+      if (
+        step.foreignKeyResolutions &&
+        step.foreignKeyResolutions.length > 0 &&
+        config.idRegistry &&
+        readResult.rows.length > 0
+      ) {
+        const idsByParentTable = new Map<string, Set<string>>();
+        for (const fk of step.foreignKeyResolutions) {
+          const set = idsByParentTable.get(fk.referencedSourceTable) ?? new Set<string>();
+          for (const row of readResult.rows) {
+            const rawVal = row[fk.sourceColumn];
+            if (rawVal !== null && rawVal !== undefined) {
+              set.add(canonicalizeId([rawVal]));
+            }
+          }
+          idsByParentTable.set(fk.referencedSourceTable, set);
+        }
+
+        for (const [parentTable, idSet] of idsByParentTable) {
+          if (idSet.size === 0) {
+            parentFkLookups.set(parentTable, new Map());
+          } else {
+            const map = await config.idRegistry.lookupBatch(
+              plan.planId,
+              parentTable,
+              Array.from(idSet),
+            );
+            parentFkLookups.set(parentTable, map);
+          }
+        }
+      }
+
       const transformedBatch: RowRecord[] = [];
+      const pendingMappings: IdMappingEntryInput[] = [];
       let stopBatch = false;
 
       for (let rowIdx = 0; rowIdx < readResult.rows.length; rowIdx++) {
         const sourceRow = readResult.rows[rowIdx]!;
         const sourceKey = extractSourceKey(sourceRow, step.keyColumns);
+        const sourcePkCanonical = pkSpec
+          ? canonicalizeId(pkSpec.sourcePkColumns.map((c) => sourceRow[c]))
+          : '';
+        const existingPkMapping = sourcePkCanonical
+          ? existingPkMap.get(sourcePkCanonical)
+          : undefined;
+
         const targetRow: RowRecord = {};
         let rowFailed = false;
 
         for (const colRule of step.columnMappings) {
-          const spec: TransformationSpec =
-            colRule.transformation ??
-            (colRule.sourceColumns.length === 1 && colRule.sourceColumns[0] !== colRule.targetColumn
-              ? { type: 'rename_column' }
-              : { type: 'identity' });
-
-          const input =
-            colRule.sourceColumns.length === 0
-              ? undefined
-              : colRule.sourceColumns.length === 1
-                ? sourceRow[colRule.sourceColumns[0]!]
-                : colRule.sourceColumns.map((c) => sourceRow[c]);
-
+          const fkRule = fkByTargetCol.get(colRule.targetColumn);
           let transformedValue: unknown;
-          try {
-            transformedValue = this.registry.apply(spec, input, {
-              sourceTable: sourceTableLabel,
-              targetTable: targetTableLabel,
-              targetColumn: colRule.targetColumn,
-              sourceColumns: colRule.sourceColumns,
-              sourceRow,
-              defaultValue: colRule.defaultValue,
-            });
-          } catch (error) {
-            rowFailed = true;
-            rowsFailed++;
-            recordError({
-              table: targetTableLabel,
-              batchIndex,
-              rowIndexInBatch: rowIdx,
-              sourceKey,
-              column: colRule.targetColumn,
-              code: error instanceof DataBridgeError ? error.code : 'TRANSFORMATION_ERROR',
-              message: error instanceof Error ? error.message : String(error),
-            });
-            break;
+
+          if (fkRule) {
+            // Foreign key resolution through durable ID Mapping Registry
+            const rawFk = sourceRow[fkRule.sourceColumn];
+            if (rawFk === null || rawFk === undefined) {
+              transformedValue = null;
+            } else {
+              const canonicalFk = canonicalizeId([rawFk]);
+              const parentRecord = parentFkLookups
+                .get(fkRule.referencedSourceTable)
+                ?.get(canonicalFk);
+
+              if (!parentRecord) {
+                rowFailed = true;
+                rowsFailed++;
+                recordError({
+                  table: targetTableLabel,
+                  batchIndex,
+                  rowIndexInBatch: rowIdx,
+                  sourceKey,
+                  column: colRule.targetColumn,
+                  code: 'MISSING_REFERENCE_ERROR',
+                  message: `Missing parent reference for FK "${fkRule.constraintName}": ${fkRule.referencedSourceTable} id "${canonicalFk}" was not found in ID Mapping Registry.`,
+                });
+                break;
+              }
+
+              transformedValue = coerceResolvedFkValue(
+                parentRecord.targetId,
+                step.targetColumnSchemas[colRule.targetColumn],
+              );
+            }
+          } else {
+            const spec: TransformationSpec =
+              colRule.transformation ??
+              (colRule.sourceColumns.length === 1 &&
+              colRule.sourceColumns[0] !== colRule.targetColumn
+                ? { type: 'rename_column' }
+                : { type: 'identity' });
+
+            const input =
+              colRule.sourceColumns.length === 0
+                ? undefined
+                : colRule.sourceColumns.length === 1
+                  ? sourceRow[colRule.sourceColumns[0]!]
+                  : colRule.sourceColumns.map((c) => sourceRow[c]);
+
+            const existingTargetId =
+              singleTargetPkCol === colRule.targetColumn
+                ? existingPkMapping?.targetId
+                : undefined;
+
+            try {
+              transformedValue = this.registry.apply(spec, input, {
+                sourceTable: sourceTableLabel,
+                targetTable: targetTableLabel,
+                targetColumn: colRule.targetColumn,
+                sourceColumns: colRule.sourceColumns,
+                sourceRow,
+                defaultValue: colRule.defaultValue,
+                ...(existingTargetId ? { existingTargetId } : {}),
+              });
+            } catch (error) {
+              rowFailed = true;
+              rowsFailed++;
+              recordError({
+                table: targetTableLabel,
+                batchIndex,
+                rowIndexInBatch: rowIdx,
+                sourceKey,
+                column: colRule.targetColumn,
+                code: error instanceof DataBridgeError ? error.code : 'TRANSFORMATION_ERROR',
+                message: error instanceof Error ? error.message : String(error),
+              });
+              break;
+            }
           }
 
           const constraintViolation = validateTargetValue(
@@ -314,6 +475,25 @@ export class MigrationExecutor {
         rowsTransformed++;
         rowsWouldWrite++;
 
+        if (pkSpec?.registerMapping && sourcePkCanonical.length > 0) {
+          const targetPkCanonical = canonicalizeId(
+            pkSpec.targetPkColumns.map((c) => targetRow[c]),
+          );
+          if (targetPkCanonical.length > 0) {
+            pendingMappings.push({
+              sourceTable: sourceTableLabel,
+              sourceId: sourcePkCanonical,
+              targetTable: targetTableLabel,
+              targetId: targetPkCanonical,
+              matchType: existingPkMapping
+                ? existingPkMapping.matchType
+                : sourcePkCanonical === targetPkCanonical
+                  ? 'preserved'
+                  : 'inserted',
+            });
+          }
+        }
+
         if (plan.mode === 'dry-run' && sampleRows.length < config.dryRunSampleSize) {
           sampleRows.push(targetRow);
         }
@@ -332,6 +512,10 @@ export class MigrationExecutor {
             rows: transformedBatch,
           });
           rowsWritten += writeRes.rowsWritten;
+
+          if (pendingMappings.length > 0 && config.idRegistry) {
+            await config.idRegistry.registerBatch(plan.planId, pendingMappings);
+          }
         } catch (error) {
           rowsFailed += transformedBatch.length;
           recordError({
@@ -346,6 +530,9 @@ export class MigrationExecutor {
             break;
           }
         }
+      } else if (plan.mode === 'dry-run' && pendingMappings.length > 0 && config.idRegistry) {
+        // Register into dry-run registry so child tables validate FK integrity in the same dry-run
+        await config.idRegistry.registerBatch(plan.planId, pendingMappings);
       }
 
       config.onProgress?.({

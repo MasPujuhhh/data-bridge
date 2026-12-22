@@ -46,6 +46,22 @@ export function previewSchemaMapping(
   let ignoredTablesCount = 0;
   let totalMappedColumns = 0;
 
+  // Pre-index target PK types for mapped tables so child FK columns referencing a transformed
+  // parent PK (e.g. users.id INT -> UUID) are recognized as bridged by the ID Mapping Registry.
+  const mappedParentPkTypeBySourceTable = new Map<string, string>();
+  for (const tRule of mapping.tables) {
+    if (tRule.ignore) continue;
+    const sKey = qualifiedTableName(tRule.sourceSchema, tRule.sourceTable);
+    const tKey = qualifiedTableName(tRule.targetSchema, tRule.targetTable);
+    const tTable = tgtIndex.get(tKey);
+    if (tTable?.primaryKey && tTable.primaryKey.columns.length === 1) {
+      const pkCol = tTable.columns.find((c) => c.name === tTable.primaryKey!.columns[0]);
+      if (pkCol) {
+        mappedParentPkTypeBySourceTable.set(sKey, pkCol.normalizedType);
+      }
+    }
+  }
+
   // Count explicitly ignored tables from ignoredSourceTables list that aren't in mapping.tables
   const ruleSourceKeys = new Set(
     mapping.tables.map((t) => qualifiedTableName(t.sourceSchema, t.sourceTable)),
@@ -292,7 +308,45 @@ export function previewSchemaMapping(
               ? 'rename'
               : 'one_to_one';
 
-        compatibility = checkTypeCompatibility(srcCol, tgtCol, colRule.transformation);
+        // Check if this column is a single-column FK referencing a mapped parent table whose
+        // target PK type matches this target FK column (resolved via ID Mapping Registry).
+        const matchingFk = srcTable.foreignKeys.find(
+          (fk) => fk.columns.length === 1 && fk.columns[0] === srcCol.name,
+        );
+        const fkParentKey = matchingFk
+          ? qualifiedTableName(matchingFk.referencedSchema, matchingFk.referencedTable)
+          : undefined;
+        const parentTargetPkType = fkParentKey
+          ? mappedParentPkTypeBySourceTable.get(fkParentKey)
+          : undefined;
+        const isFkResolvedByRegistry =
+          Boolean(matchingFk) &&
+          parentTargetPkType !== undefined &&
+          parentTargetPkType === tgtCol.normalizedType &&
+          (defaultTransform.type === 'identity' || defaultTransform.type === 'rename_column');
+
+        if (isFkResolvedByRegistry) {
+          compatibility = {
+            status: 'compatible',
+            sourceType: srcCol.normalizedType,
+            targetType: tgtCol.normalizedType,
+            reason: `Foreign key resolved via ID Mapping Registry from parent "${fkParentKey}".`,
+            warnings: [],
+          };
+          if (srcCol.normalizedType !== tgtCol.normalizedType) {
+            const fkInfo: MappingIssue = {
+              severity: 'info',
+              code: 'FK_RESOLVED_VIA_ID_MAPPING',
+              table: tgtKey,
+              column: tgtCol.name,
+              message: `Foreign key "${tgtKey}.${tgtCol.name}" will be resolved from "${fkParentKey}" via ID Mapping Registry.`,
+            };
+            colIssues.push(fkInfo);
+            issues.push(fkInfo);
+          }
+        } else {
+          compatibility = checkTypeCompatibility(srcCol, tgtCol, colRule.transformation);
+        }
 
         if (compatibility.status === 'incompatible') {
           const issue: MappingIssue = {

@@ -110,11 +110,48 @@ describe('@databridge/transformers', () => {
     ).toThrow(TransformationError);
   });
 
-  it('guards Sprint 4 identity-rewriting transforms against unmapped execution', () => {
-    expect(() => registry.apply({ type: 'generate_uuid' }, 1, baseCtx)).toThrow(
+  it('generates UUID v4/v5 and CUID2 and reuses existingTargetId on retry/resume', () => {
+    const uuid = registry.apply({ type: 'generate_uuid' }, 1, baseCtx);
+    expect(typeof uuid).toBe('string');
+    expect(String(uuid)).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+
+    const existing = '11111111-2222-4333-8444-555555555555';
+    expect(
+      registry.apply({ type: 'generate_uuid' }, 1, { ...baseCtx, existingTargetId: existing }),
+    ).toBe(existing);
+
+    const cuid = registry.apply({ type: 'generate_cuid' }, 1, baseCtx);
+    expect(String(cuid)).toMatch(/^[a-z][a-z0-9]{23}$/);
+    expect(
+      registry.apply({ type: 'generate_cuid' }, 1, { ...baseCtx, existingTargetId: 'cm123existingcuid45678901' }),
+    ).toBe('cm123existingcuid45678901');
+
+    // int_to_uuid deterministic v5 produces stable UUID for same table + int
+    const det1 = registry.apply(
+      { type: 'int_to_uuid', params: { deterministic: true } },
+      42,
+      baseCtx,
+    );
+    const det2 = registry.apply(
+      { type: 'int_to_uuid', params: { deterministic: true } },
+      '42',
+      baseCtx,
+    );
+    expect(det1).toBe(det2);
+    expect(() => registry.apply({ type: 'int_to_uuid' }, 'not-an-int', baseCtx)).toThrow(
       TransformationError,
     );
-    expect(() => registry.apply({ type: 'int_to_uuid' }, 1, baseCtx)).toThrow(
+
+    // uuid_to_cuid validates UUID input
+    const cuidFromUuid = registry.apply(
+      { type: 'uuid_to_cuid' },
+      '550e8400-e29b-41d4-a716-446655440000',
+      baseCtx,
+    );
+    expect(String(cuidFromUuid)).toMatch(/^[a-z][a-z0-9]{23}$/);
+    expect(() => registry.apply({ type: 'uuid_to_cuid' }, 'bad-uuid', baseCtx)).toThrow(
       TransformationError,
     );
   });

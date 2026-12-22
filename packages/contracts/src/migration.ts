@@ -1,3 +1,9 @@
+import type {
+  DependencyGraphResult,
+  ForeignKeyResolutionRule,
+  IdMappingRegistry,
+  PrimaryKeyMappingSpec,
+} from './identity.js';
 import type { ColumnMappingRule, MappingIssue } from './mapping.js';
 import type { ColumnSchema } from './schema.js';
 
@@ -65,6 +71,8 @@ export interface TableMigrationStep {
   readonly targetColumns: readonly string[];
   readonly columnMappings: readonly ColumnMappingRule[];
   readonly targetColumnSchemas: Readonly<Record<string, ColumnSchema>>;
+  readonly primaryKeyMapping?: PrimaryKeyMappingSpec;
+  readonly foreignKeyResolutions?: readonly ForeignKeyResolutionRule[];
   readonly estimatedRowCount: number | null;
   readonly warnings: readonly string[];
 }
@@ -76,6 +84,7 @@ export interface MigrationPlan {
   readonly createdAt: string;
   readonly canExecute: boolean;
   readonly steps: readonly TableMigrationStep[];
+  readonly dependencyGraph?: DependencyGraphResult;
   readonly blockingErrors: readonly MappingIssue[];
   readonly warnings: readonly MappingIssue[];
 }
@@ -122,6 +131,8 @@ export interface MigrationExecutionOptions {
   readonly maxRecordedErrors?: number;
   /** Maximum number of transformed sample rows captured per table in dry-run mode (default: `5`). */
   readonly dryRunSampleSize?: number;
+  /** Durable ID Mapping Registry required for PK identity transformations and FK resolution in execute mode. */
+  readonly idMappingRegistry?: IdMappingRegistry;
   readonly signal?: AbortSignal;
   readonly onProgress?: (event: MigrationProgressEvent) => void;
 }

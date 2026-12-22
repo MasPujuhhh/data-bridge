@@ -160,13 +160,13 @@ describe('@databridge/migration-planner', () => {
     expect(plan.canExecute).toBe(true);
     expect(plan.steps).toHaveLength(2);
 
-    const usersStep = plan.steps[0]!;
+    const usersStep = plan.steps.find((s) => s.sourceTable === 'users')!;
     expect(usersStep.paginationStrategy).toBe('keyset');
     expect(usersStep.keyColumns).toEqual(['id']);
     // Must not project ignored `unused_blob`
     expect(usersStep.sourceColumnsToRead).toEqual(['id', 'email']);
 
-    const logsStep = plan.steps[1]!;
+    const logsStep = plan.steps.find((s) => s.sourceTable === 'audit_logs')!;
     expect(logsStep.paginationStrategy).toBe('offset_fallback');
     expect(logsStep.warnings.length).toBeGreaterThan(0);
     expect(plan.warnings.some((w) => w.code === 'PAGINATION_FALLBACK')).toBe(true);

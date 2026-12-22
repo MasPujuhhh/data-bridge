@@ -9,7 +9,10 @@ export type DataBridgeErrorCode =
   | 'TRANSFORMATION_ERROR'
   | 'MIGRATION_PLAN_ERROR'
   | 'MIGRATION_EXECUTION_ERROR'
-  | 'BATCH_IO_ERROR';
+  | 'BATCH_IO_ERROR'
+  | 'IDENTITY_MAPPING_ERROR'
+  | 'CYCLIC_DEPENDENCY_ERROR'
+  | 'MISSING_REFERENCE_ERROR';
 
 export class DataBridgeError extends Error {
   public readonly code: DataBridgeErrorCode;
@@ -82,6 +85,24 @@ export class MigrationExecutionError extends DataBridgeError {
 export class BatchIoError extends DataBridgeError {
   constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
     super('BATCH_IO_ERROR', message, options);
+  }
+}
+
+export class IdentityMappingError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('IDENTITY_MAPPING_ERROR', message, options);
+  }
+}
+
+export class CyclicDependencyError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('CYCLIC_DEPENDENCY_ERROR', message, options);
+  }
+}
+
+export class MissingReferenceError extends DataBridgeError {
+  constructor(message: string, options?: { cause?: unknown; details?: Record<string, unknown> }) {
+    super('MISSING_REFERENCE_ERROR', message, options);
   }
 }
 
