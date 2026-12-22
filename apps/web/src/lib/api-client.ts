@@ -57,6 +57,12 @@ export const apiClient = {
       method: 'POST',
       body: '{}',
     }),
+  getConnectionSchema: (connectionId: string) =>
+    request<NormalizedSchema>(`/connections/${connectionId}/schema`),
+  getTaskStatus: (taskId: string) =>
+    request<{ id: string; type: string; status: string; result: unknown; error: string | null }>(
+      `/tasks/${taskId}`,
+    ),
 
   listAgents: () => request<AgentSummaryDto[]>('/agents'),
   registerAgent: (body: { name: string }) =>
