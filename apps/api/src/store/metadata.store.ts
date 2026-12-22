@@ -292,6 +292,46 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
     return rows.map((r) => this.mapConnection(r));
   }
 
+  public updateConnection(
+    id: string,
+    input: {
+      name: string;
+      role: 'source' | 'target' | 'both';
+      engine: DatabaseEngine;
+      host: string;
+      port: number;
+      databaseName: string;
+      username: string;
+      encryptedPassword: string;
+      optionsJson?: string | null;
+    },
+  ): StoredConnection | null {
+    const db = this.ensureDb();
+    const now = new Date().toISOString();
+    const res = db
+      .prepare(`
+        UPDATE connections
+        SET name = ?, role = ?, engine = ?, host = ?, port = ?, database_name = ?,
+            username = ?, encrypted_password = ?, options_json = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        input.name,
+        input.role,
+        input.engine,
+        input.host,
+        input.port,
+        input.databaseName,
+        input.username,
+        input.encryptedPassword,
+        input.optionsJson ?? null,
+        now,
+        id,
+      );
+    if (Number(res.changes) === 0) return null;
+    return this.getConnection(id);
+  }
+
   public deleteConnection(id: string): boolean {
     const db = this.ensureDb();
     const res = db.prepare('DELETE FROM connections WHERE id = ?').run(id);
@@ -433,6 +473,14 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
     db.prepare(
       'UPDATE agent_tasks SET status = ?, result_json = ?, error = ?, updated_at = ? WHERE id = ?',
     ).run(status, resultJson, error, now, taskId);
+  }
+
+  public redactTaskPayload(taskId: string): void {
+    const db = this.ensureDb();
+    db.prepare('UPDATE agent_tasks SET payload_json = ? WHERE id = ?').run(
+      JSON.stringify({ redacted: true }),
+      taskId,
+    );
   }
 
   // ---- Migration Runs ----

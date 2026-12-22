@@ -46,6 +46,19 @@ export interface CreateConnectionInput {
   readonly config: DatabaseConnectionConfig;
 }
 
+export interface UpdateConnectionInput {
+  readonly name?: string;
+  readonly role?: 'source' | 'target' | 'both';
+  readonly config: Omit<DatabaseConnectionConfig, 'password'> & { readonly password?: string };
+}
+
+export interface TestDraftConnectionInput {
+  /** Optional existing connectionId so blank password reuses the stored encrypted password when testing edits. */
+  readonly connectionId?: string;
+  readonly config: Omit<DatabaseConnectionConfig, 'password'> & { readonly password?: string };
+  readonly timeoutMs?: number;
+}
+
 export interface CreateMigrationInput {
   readonly name: string;
   readonly sourceConnectionId: string;
@@ -161,6 +174,170 @@ export class ControlPlaneService {
   public listConnections(projectId: string): ConnectionSummaryDto[] {
     this.getProject(projectId);
     return this.store.listConnectionsByProject(projectId).map((c) => this.toConnectionSummary(c));
+  }
+
+  public updateConnection(connectionId: string, input: UpdateConnectionInput): ConnectionSummaryDto {
+    const existing = this.store.getConnection(connectionId);
+    if (!existing) throw new NotFoundException(`Connection "${connectionId}" not found.`);
+
+    const { config } = input;
+    if (!config?.engine || !config.host || !config.database || !config.username) {
+      throw new BadRequestException('Incomplete database connection configuration.');
+    }
+
+    const encryptedPassword =
+      config.password !== undefined && config.password.length > 0
+        ? this.crypto.encrypt(config.password)
+        : existing.encryptedPassword;
+
+    const optionsJson = JSON.stringify({
+      ...(config.ssl !== undefined ? { ssl: config.ssl } : {}),
+      ...(config.schema ? { schema: config.schema } : {}),
+      ...(config.connectTimeoutMs ? { connectTimeoutMs: config.connectTimeoutMs } : {}),
+      ...(config.queryTimeoutMs ? { queryTimeoutMs: config.queryTimeoutMs } : {}),
+    });
+
+    const updated = this.store.updateConnection(connectionId, {
+      name: input.name?.trim() || existing.name,
+      role: input.role ?? existing.role,
+      engine: config.engine,
+      host: config.host,
+      port: Number(config.port),
+      databaseName: config.database,
+      username: config.username,
+      encryptedPassword,
+      optionsJson,
+    });
+    if (!updated) throw new NotFoundException(`Connection "${connectionId}" not found.`);
+
+    this.store.appendAuditLog({
+      projectId: existing.projectId,
+      actor: 'operator',
+      action: 'CONNECTION_UPDATED',
+      resourceType: 'connection',
+      resourceId: updated.id,
+      metadata: {
+        name: updated.name,
+        engine: updated.engine,
+        host: updated.host,
+        port: updated.port,
+        database: updated.databaseName,
+      },
+    });
+
+    return this.toConnectionSummary(updated);
+  }
+
+  public async testDraftConnection(
+    projectId: string,
+    input: TestDraftConnectionInput,
+  ): Promise<{ taskId: string | null; result: ConnectionTestResult }> {
+    this.getProject(projectId);
+    const { config } = input;
+    if (!config?.engine || !config.host || !config.database || !config.username) {
+      throw new BadRequestException(
+        'Engine, host, port, database, and username are required to test a connection.',
+      );
+    }
+
+    const onlineAgents = this.listAgents().filter((a) => a.status === 'online');
+    if (onlineAgents.length === 0) {
+      return {
+        taskId: null,
+        result: {
+          ok: false,
+          engine: config.engine,
+          latencyMs: 0,
+          error: {
+            code: 'NO_AGENT_ONLINE',
+            message:
+              'No local DataBridge agent is currently online. Start your agent first so it can test localhost/private databases.',
+          },
+        },
+      };
+    }
+
+    let resolvedPassword = config.password ?? '';
+    if (!resolvedPassword && input.connectionId) {
+      const existing = this.store.getConnection(input.connectionId);
+      if (existing && existing.projectId === projectId) {
+        resolvedPassword = this.crypto.decrypt(existing.encryptedPassword);
+      }
+    }
+
+    const fullConfig: DatabaseConnectionConfig = {
+      engine: config.engine,
+      host: config.host,
+      port: Number(config.port),
+      database: config.database,
+      username: config.username,
+      password: resolvedPassword,
+      ...(config.ssl !== undefined ? { ssl: config.ssl } : {}),
+      ...(config.schema ? { schema: config.schema } : {}),
+      ...(config.connectTimeoutMs ? { connectTimeoutMs: config.connectTimeoutMs } : {}),
+      ...(config.queryTimeoutMs ? { queryTimeoutMs: config.queryTimeoutMs } : {}),
+    };
+
+    const payload: AgentTaskPayload = {
+      type: 'TEST_CONNECTION',
+      data: {
+        connectionId: '__draft__',
+        config: fullConfig,
+      },
+    };
+
+    const task = this.store.enqueueTask({
+      projectId,
+      type: 'TEST_CONNECTION',
+      payloadJson: JSON.stringify(payload),
+    });
+
+    const maxWaitMs = Math.min(30_000, Math.max(2_000, input.timeoutMs ?? 15_000));
+    const startedAt = Date.now();
+
+    while (Date.now() - startedAt < maxWaitMs) {
+      const current = this.store.getTask(task.id);
+      if (!current) break;
+
+      if (current.status === 'completed' && current.resultJson) {
+        const parsed = JSON.parse(current.resultJson) as {
+          type?: string;
+          result?: ConnectionTestResult;
+        };
+        if (parsed.result) {
+          return { taskId: task.id, result: parsed.result };
+        }
+      }
+      if (current.status === 'failed') {
+        return {
+          taskId: task.id,
+          result: {
+            ok: false,
+            engine: config.engine,
+            latencyMs: Date.now() - startedAt,
+            error: {
+              code: 'AGENT_TASK_FAILED',
+              message: current.error ?? 'Connection test task failed on agent.',
+            },
+          },
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+
+    this.store.redactTaskPayload(task.id);
+    return {
+      taskId: task.id,
+      result: {
+        ok: false,
+        engine: config.engine,
+        latencyMs: Date.now() - startedAt,
+        error: {
+          code: 'AGENT_TIMEOUT',
+          message: `Timed out after ${Math.round(maxWaitMs / 1000)}s waiting for local agent to complete connection test.`,
+        },
+      },
+    };
   }
 
   public deleteConnection(connectionId: string): { deleted: boolean } {
@@ -558,7 +735,12 @@ export class ControlPlaneService {
 
     if (body.ok && body.result) {
       if (body.result.type === 'TEST_CONNECTION' && payload.type === 'TEST_CONNECTION') {
-        this.store.updateConnectionTestResult(payload.data.connectionId, body.result.result);
+        if (payload.data.connectionId !== '__draft__') {
+          this.store.updateConnectionTestResult(payload.data.connectionId, body.result.result);
+        } else {
+          // Immediately scrub transient draft credentials from task queue storage
+          this.store.redactTaskPayload(taskId);
+        }
       } else if (body.result.type === 'INSPECT_SCHEMA' && payload.type === 'INSPECT_SCHEMA') {
         this.store.updateConnectionSchema(payload.data.connectionId, body.result.schema);
       } else if (body.result.type === 'RUN_MIGRATION' && payload.type === 'RUN_MIGRATION') {
@@ -592,6 +774,8 @@ export class ControlPlaneService {
           null,
         );
       }
+    } else if (!body.ok && payload.type === 'TEST_CONNECTION' && payload.data.connectionId === '__draft__') {
+      this.store.redactTaskPayload(taskId);
     } else if (!body.ok && payload.type === 'RUN_MIGRATION') {
       this.store.completeMigrationRun(
         payload.data.migrationRunId,

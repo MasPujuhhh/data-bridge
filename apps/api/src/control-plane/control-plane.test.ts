@@ -172,6 +172,99 @@ describe('@databridge/api ControlPlaneService', () => {
     expect(claimedMig.type).toBe('RUN_MIGRATION');
   });
 
+  it('supports pre-save draft connection testing (redacting transient credentials) and in-place connection editing', async () => {
+    const project = service.createProject({ name: 'Draft Test Proj' });
+
+    // Fast-fail cleanly when no agent is online
+    const offline = await service.testDraftConnection(project.id, {
+      config: {
+        engine: 'postgres',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'demo',
+        username: 'postgres',
+        password: 'draft-secret-password',
+      },
+    });
+    expect(offline.result.ok).toBe(false);
+    expect(offline.result.error?.message).toContain('No local DataBridge agent');
+
+    // Bring agent online via heartbeat
+    const { agentToken } = service.registerAgent({ name: 'local-runner' });
+    const authedAgent = service.authenticateAgent(`Bearer ${agentToken}`);
+    service.recordHeartbeat(authedAgent);
+
+    // Run draft test concurrently while agent claims & completes the task
+    const testPromise = service.testDraftConnection(project.id, {
+      config: {
+        engine: 'postgres',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'demo',
+        username: 'postgres',
+        password: 'draft-secret-password',
+      },
+      timeoutMs: 3000,
+    });
+
+    // Claim and complete from agent side
+    await new Promise((r) => setTimeout(r, 30));
+    const claimed = service.claimTask(authedAgent);
+    expect(claimed?.type).toBe('TEST_CONNECTION');
+    service.completeTask(authedAgent, claimed!.taskId, {
+      ok: true,
+      result: {
+        type: 'TEST_CONNECTION',
+        result: {
+          ok: true,
+          engine: 'postgres',
+          serverVersion: 'PostgreSQL 16.4',
+          latencyMs: 9,
+        },
+      },
+    });
+
+    const outcome = await testPromise;
+    expect(outcome.result.ok).toBe(true);
+    expect(outcome.result.serverVersion).toBe('PostgreSQL 16.4');
+
+    // Verify transient draft password was scrubbed from agent_tasks storage
+    const storedTask = store.getTask(claimed!.taskId)!;
+    expect(storedTask.payloadJson).not.toContain('draft-secret-password');
+
+    // Verify in-place connection update preserves existing encrypted password when password omitted
+    const created = service.createConnection(project.id, {
+      name: 'Initial DB',
+      role: 'source',
+      config: {
+        engine: 'postgres',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'old_db',
+        username: 'postgres',
+        password: 'keep-this-password',
+      },
+    });
+    const updated = service.updateConnection(created.id, {
+      name: 'Renamed DB',
+      role: 'both',
+      config: {
+        engine: 'postgres',
+        host: '127.0.0.1',
+        port: 5433,
+        database: 'new_db',
+        username: 'postgres',
+        password: '',
+      },
+    });
+    expect(updated.name).toBe('Renamed DB');
+    expect(updated.config.port).toBe(5433);
+    expect(updated.config.database).toBe('new_db');
+    expect(crypto.decrypt(store.getConnection(created.id)!.encryptedPassword)).toBe(
+      'keep-this-password',
+    );
+  });
+
   it('bootstraps NestJS AppModule DI container cleanly', async () => {
     const prev = process.env.DATABRIDGE_METADATA_SQLITE;
     process.env.DATABRIDGE_METADATA_SQLITE = ':memory:';

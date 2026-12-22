@@ -6,6 +6,7 @@ import {
   Headers,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -24,6 +25,8 @@ import {
   type CreateConnectionInput,
   type CreateMigrationInput,
   type PreviewCloneInput,
+  type TestDraftConnectionInput,
+  type UpdateConnectionInput,
 } from './control-plane.service.js';
 
 @Controller()
@@ -64,12 +67,25 @@ export class ControlPlaneController {
     return this.service.listConnections(projectId);
   }
 
+  @Post('projects/:projectId/connections/test-draft')
+  public testDraftConnection(
+    @Param('projectId') projectId: string,
+    @Body() body: TestDraftConnectionInput,
+  ) {
+    return this.service.testDraftConnection(projectId, body);
+  }
+
   @Post('projects/:projectId/connections')
   public createConnection(
     @Param('projectId') projectId: string,
     @Body() body: CreateConnectionInput,
   ) {
     return this.service.createConnection(projectId, body);
+  }
+
+  @Patch('connections/:id')
+  public updateConnection(@Param('id') id: string, @Body() body: UpdateConnectionInput) {
+    return this.service.updateConnection(id, body);
   }
 
   @Delete('connections/:id')

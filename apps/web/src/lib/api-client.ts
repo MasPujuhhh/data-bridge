@@ -3,6 +3,7 @@ import type {
   AuditLogDto,
   CloneOptions,
   ConnectionSummaryDto,
+  ConnectionTestResult,
   DatabaseConnectionConfig,
   GeneratedDdlPlan,
   MappingPreview,
@@ -41,12 +42,39 @@ export const apiClient = {
 
   listConnections: (projectId: string) =>
     request<ConnectionSummaryDto[]>(`/projects/${projectId}/connections`),
+  testDraftConnection: (
+    projectId: string,
+    body: {
+      connectionId?: string;
+      config: Omit<DatabaseConnectionConfig, 'password'> & { password?: string };
+      timeoutMs?: number;
+    },
+  ) =>
+    request<{
+      taskId: string | null;
+      result: ConnectionTestResult;
+    }>(`/projects/${projectId}/connections/test-draft`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createConnection: (
     projectId: string,
     body: { name: string; role: 'source' | 'target' | 'both'; config: DatabaseConnectionConfig },
   ) =>
     request<ConnectionSummaryDto>(`/projects/${projectId}/connections`, {
       method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateConnection: (
+    connectionId: string,
+    body: {
+      name?: string;
+      role?: 'source' | 'target' | 'both';
+      config: Omit<DatabaseConnectionConfig, 'password'> & { password?: string };
+    },
+  ) =>
+    request<ConnectionSummaryDto>(`/connections/${connectionId}`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     }),
   deleteConnection: (connectionId: string) =>
