@@ -47,6 +47,8 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  deleteConnection: (connectionId: string) =>
+    request<{ deleted: boolean }>(`/connections/${connectionId}`, { method: 'DELETE' }),
   enqueueTestConnection: (projectId: string, connectionId: string) =>
     request<{ taskId: string }>(`/projects/${projectId}/connections/${connectionId}/test`, {
       method: 'POST',

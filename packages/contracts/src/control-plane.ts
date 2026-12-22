@@ -33,8 +33,10 @@ export interface ConnectionSummaryDto {
   readonly config: RedactedConnectionConfig;
   readonly lastTestOk: boolean | null;
   readonly lastTestedAt: string | null;
+  readonly lastTestResult?: ConnectionTestResult | null;
   readonly lastInspectedAt: string | null;
   readonly createdAt: string;
+  readonly updatedAt?: string;
 }
 
 export interface AgentSummaryDto {

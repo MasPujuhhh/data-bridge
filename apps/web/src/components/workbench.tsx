@@ -86,9 +86,10 @@ export function DataBridgeWorkbench() {
   const [auditLogs, setAuditLogs] = useState<AuditLogDto[]>([]);
   const [statusMessage, setStatusMessage] = useState<string>('');
 
-  // Inspected schema viewer drawer/card on Connections tab
+  // Inspected schema viewer & saved connection detail panel on Connections tab
   const [viewedConnName, setViewedConnName] = useState<string | null>(null);
   const [viewedSchema, setViewedSchema] = useState<NormalizedSchema | null>(null);
+  const [selectedDetailConnId, setSelectedDetailConnId] = useState<string | null>(null);
 
   // Project / Agent / Connection forms
   const [newProjectName, setNewProjectName] = useState('');
@@ -96,13 +97,17 @@ export function DataBridgeWorkbench() {
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [connForm, setConnForm] = useState({
     name: '',
-    role: 'source' as 'source' | 'target' | 'both',
+    role: 'both' as 'source' | 'target' | 'both',
     engine: 'postgres' as DatabaseEngine,
     host: '127.0.0.1',
     port: 5432,
     database: '',
+    schema: '',
     username: 'postgres',
     password: '',
+    ssl: 'false' as 'false' | 'true' | 'insecure',
+    connectTimeoutMs: 10000,
+    queryTimeoutMs: 30000,
   });
 
   // Schema Mapper & Plan Preview state (supports BOTH Live Inspected DBs & Sample Demo)
@@ -218,7 +223,14 @@ export function DataBridgeWorkbench() {
   async function handleCreateConnection() {
     if (!selectedProjectId || !connForm.name.trim()) return;
     try {
-      await apiClient.createConnection(selectedProjectId, {
+      const sslConfig =
+        connForm.ssl === 'true'
+          ? true
+          : connForm.ssl === 'insecure'
+            ? { rejectUnauthorized: false }
+            : false;
+
+      const created = await apiClient.createConnection(selectedProjectId, {
         name: connForm.name.trim(),
         role: connForm.role,
         config: {
@@ -228,14 +240,36 @@ export function DataBridgeWorkbench() {
           database: connForm.database,
           username: connForm.username,
           password: connForm.password,
+          ssl: sslConfig,
+          ...(connForm.schema.trim() ? { schema: connForm.schema.trim() } : {}),
+          connectTimeoutMs: Number(connForm.connectTimeoutMs) || 10000,
+          queryTimeoutMs: Number(connForm.queryTimeoutMs) || 30000,
         },
       });
       setConnForm((prev) => ({ ...prev, name: '', password: '' }));
+      setSelectedDetailConnId(created.id);
       setStatusMessage('Encrypted connection saved. Click "Test" and "Inspect" next.');
       await refreshControlPlane();
     } catch (error) {
       setStatusMessage(
         `Connection error: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  async function handleDeleteConnection(conn: ConnectionSummaryDto) {
+    try {
+      await apiClient.deleteConnection(conn.id);
+      if (selectedDetailConnId === conn.id) setSelectedDetailConnId(null);
+      if (viewedConnName === conn.name) {
+        setViewedConnName(null);
+        setViewedSchema(null);
+      }
+      setStatusMessage(`Connection "${conn.name}" deleted.`);
+      await refreshControlPlane();
+    } catch (error) {
+      setStatusMessage(
+        `Failed to delete connection: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
@@ -392,6 +426,8 @@ export function DataBridgeWorkbench() {
   const onlineAgents = agents.filter((a) => a.status === 'online').length;
   const inspectedConnections = connections.filter((c) => c.lastInspectedAt !== null);
   const selectedRun = runs.find((r) => r.id === selectedRunId) ?? runs[0] ?? null;
+  const selectedDetailConn =
+    connections.find((c) => c.id === selectedDetailConnId) ?? connections[0] ?? null;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -670,6 +706,50 @@ export function DataBridgeWorkbench() {
                   placeholder="Username"
                   className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 />
+                <select
+                  value={connForm.role}
+                  onChange={(e) =>
+                    setConnForm({
+                      ...connForm,
+                      role: e.target.value as 'source' | 'target' | 'both',
+                    })
+                  }
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="source">Role: Source</option>
+                  <option value="target">Role: Target</option>
+                  <option value="both">Role: Source / Target</option>
+                </select>
+                <select
+                  value={connForm.ssl}
+                  onChange={(e) =>
+                    setConnForm({
+                      ...connForm,
+                      ssl: e.target.value as 'false' | 'true' | 'insecure',
+                    })
+                  }
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="false">SSL: Disabled</option>
+                  <option value="true">SSL: Required (Verify CA)</option>
+                  <option value="insecure">SSL: Encrypted (Skip CA Verify)</option>
+                </select>
+                <input
+                  value={connForm.schema}
+                  onChange={(e) => setConnForm({ ...connForm, schema: e.target.value })}
+                  placeholder="Default schema (optional, e.g. public)"
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+                <input
+                  type="number"
+                  value={connForm.connectTimeoutMs}
+                  onChange={(e) =>
+                    setConnForm({ ...connForm, connectTimeoutMs: Number(e.target.value) })
+                  }
+                  placeholder="Connect timeout (ms)"
+                  title="Connect timeout (ms)"
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
                 <input
                   type="password"
                   value={connForm.password}
@@ -700,21 +780,32 @@ export function DataBridgeWorkbench() {
                   connections.map((c) => (
                     <div
                       key={c.id}
-                      className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5"
+                      onClick={() => setSelectedDetailConnId(c.id)}
+                      className={`cursor-pointer rounded-lg border p-3.5 transition ${
+                        selectedDetailConn?.id === c.id
+                          ? 'border-sky-500/50 bg-sky-500/10'
+                          : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-white">{c.name}</span>
                           <Badge variant="info">{c.config.engine}</Badge>
+                          <Badge variant="neutral">{c.role}</Badge>
                           {c.lastTestOk === true && <Badge variant="success">Connected</Badge>}
                           {c.lastTestOk === false && <Badge variant="danger">Test Failed</Badge>}
                           {c.lastInspectedAt && <Badge variant="success">Schema Ready</Badge>}
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
+                        <div
+                          className="flex flex-wrap gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <Button
                             variant="secondary"
                             className="px-2.5 py-1 text-xs"
+                            title="Ping DB, check credentials, measure latency & version"
                             onClick={async () => {
+                              setSelectedDetailConnId(c.id);
                               const r = await apiClient.enqueueTestConnection(c.projectId, c.id);
                               await pollTaskUntilDone(r.taskId, `Test "${c.name}"`);
                             }}
@@ -724,7 +815,9 @@ export function DataBridgeWorkbench() {
                           <Button
                             variant="secondary"
                             className="px-2.5 py-1 text-xs"
+                            title="Read tables, columns, PKs, FKs, unique constraints & indexes"
                             onClick={async () => {
+                              setSelectedDetailConnId(c.id);
                               const r = await apiClient.enqueueInspectSchema(c.projectId, c.id);
                               await pollTaskUntilDone(r.taskId, `Inspect "${c.name}"`);
                             }}
@@ -752,6 +845,182 @@ export function DataBridgeWorkbench() {
               </div>
             </Card>
           </div>
+
+          {/* Saved Connection Configuration & Diagnostics Detail Panel */}
+          {selectedDetailConn && (
+            <Card>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-white">
+                      Saved Configuration: {selectedDetailConn.name}
+                    </h2>
+                    <Badge variant="info">{selectedDetailConn.config.engine}</Badge>
+                    <Badge variant="neutral">role: {selectedDetailConn.role}</Badge>
+                  </div>
+                  <p className="mt-0.5 font-mono text-xs text-slate-500">
+                    ID: {selectedDetailConn.id}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {selectedDetailConn.lastInspectedAt && (
+                    <Button
+                      variant="primary"
+                      className="text-xs"
+                      onClick={() => void handleViewInspectedSchema(selectedDetailConn)}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      View Inspected Schema
+                    </Button>
+                  )}
+                  <Button
+                    variant="danger"
+                    className="text-xs"
+                    onClick={() => void handleDeleteConnection(selectedDetailConn)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-3">
+                {/* Connection Parameters */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+                  <div className="mb-2 font-semibold uppercase tracking-wider text-slate-400">
+                    Connection Parameters
+                  </div>
+                  <dl className="space-y-1.5 font-mono">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Host</dt>
+                      <dd className="text-slate-200">{selectedDetailConn.config.host}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Port</dt>
+                      <dd className="text-slate-200">{selectedDetailConn.config.port}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Database</dt>
+                      <dd className="text-emerald-300">{selectedDetailConn.config.database}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Schema Filter</dt>
+                      <dd className="text-slate-200">
+                        {selectedDetailConn.config.schema ?? '(all user schemas)'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Username</dt>
+                      <dd className="text-slate-200">{selectedDetailConn.config.username}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Password</dt>
+                      <dd className="text-amber-300">•••••••• (AES-256-GCM)</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* Security & Timeout Options */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+                  <div className="mb-2 font-semibold uppercase tracking-wider text-slate-400">
+                    Security &amp; Timeouts
+                  </div>
+                  <dl className="space-y-1.5 font-mono">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">SSL / TLS</dt>
+                      <dd className="text-slate-200">
+                        {selectedDetailConn.config.ssl === true
+                          ? 'Required (Verify CA)'
+                          : typeof selectedDetailConn.config.ssl === 'object'
+                            ? `Encrypted (rejectUnauthorized=${String(selectedDetailConn.config.ssl.rejectUnauthorized ?? true)})`
+                            : 'Disabled'}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Connect Timeout</dt>
+                      <dd className="text-slate-200">
+                        {selectedDetailConn.config.connectTimeoutMs ?? 10000} ms
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Query Timeout</dt>
+                      <dd className="text-slate-200">
+                        {selectedDetailConn.config.queryTimeoutMs ?? 30000} ms
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Created</dt>
+                      <dd className="text-slate-300">
+                        {new Date(selectedDetailConn.createdAt).toLocaleString()}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Last Inspected</dt>
+                      <dd className="text-slate-300">
+                        {selectedDetailConn.lastInspectedAt
+                          ? new Date(selectedDetailConn.lastInspectedAt).toLocaleString()
+                          : 'Never'}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* Last Test Diagnostics */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+                  <div className="mb-2 font-semibold uppercase tracking-wider text-slate-400">
+                    Last Test Diagnostics
+                  </div>
+                  {selectedDetailConn.lastTestedAt ? (
+                    <dl className="space-y-1.5 font-mono">
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Status</dt>
+                        <dd>
+                          <Badge variant={selectedDetailConn.lastTestOk ? 'success' : 'danger'}>
+                            {selectedDetailConn.lastTestOk ? 'OK' : 'FAILED'}
+                          </Badge>
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">Tested At</dt>
+                        <dd className="text-slate-300">
+                          {new Date(selectedDetailConn.lastTestedAt).toLocaleString()}
+                        </dd>
+                      </div>
+                      {selectedDetailConn.lastTestResult && (
+                        <>
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-500">Latency</dt>
+                            <dd className="text-sky-300">
+                              {selectedDetailConn.lastTestResult.latencyMs} ms
+                            </dd>
+                          </div>
+                          {selectedDetailConn.lastTestResult.serverVersion && (
+                            <div className="pt-1">
+                              <dt className="text-slate-500">Server Version</dt>
+                              <dd className="mt-0.5 break-words text-[11px] text-slate-300">
+                                {selectedDetailConn.lastTestResult.serverVersion}
+                              </dd>
+                            </div>
+                          )}
+                          {selectedDetailConn.lastTestResult.error && (
+                            <div className="pt-1 text-rose-300">
+                              [{selectedDetailConn.lastTestResult.error.code}]{' '}
+                              {selectedDetailConn.lastTestResult.error.message}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </dl>
+                  ) : (
+                    <p className="text-slate-400">
+                      Belum pernah ditest. Klik <strong>Test</strong> untuk cek koneksi, latency,
+                      dan versi server database.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </Card>
+          )}
 
           {/* Inspected Schema Viewer */}
           {viewedSchema && (

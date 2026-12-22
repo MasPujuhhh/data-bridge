@@ -14,6 +14,7 @@ import {
   type AuditLogDto,
   type ClaimedAgentTask,
   type ConnectionSummaryDto,
+  type ConnectionTestResult,
   type DatabaseConnectionConfig,
   type DatabaseEngine,
   type MappingPreview,
@@ -441,7 +442,7 @@ export class ControlPlaneService {
 
     if (body.ok && body.result) {
       if (body.result.type === 'TEST_CONNECTION' && payload.type === 'TEST_CONNECTION') {
-        this.store.updateConnectionTestResult(payload.data.connectionId, body.result.result.ok);
+        this.store.updateConnectionTestResult(payload.data.connectionId, body.result.result);
       } else if (body.result.type === 'INSPECT_SCHEMA' && payload.type === 'INSPECT_SCHEMA') {
         this.store.updateConnectionSchema(payload.data.connectionId, body.result.schema);
       } else if (body.result.type === 'RUN_MIGRATION' && payload.type === 'RUN_MIGRATION') {
@@ -559,8 +560,12 @@ export class ControlPlaneService {
       config: redacted,
       lastTestOk: conn.lastTestOk,
       lastTestedAt: conn.lastTestedAt,
+      lastTestResult: conn.lastTestResultJson
+        ? (JSON.parse(conn.lastTestResultJson) as ConnectionTestResult)
+        : null,
       lastInspectedAt: conn.lastInspectedAt,
       createdAt: conn.createdAt,
+      updatedAt: conn.updatedAt,
     };
   }
 

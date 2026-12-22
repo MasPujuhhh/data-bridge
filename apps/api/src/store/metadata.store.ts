@@ -7,6 +7,7 @@ import type {
   AgentTaskStatus,
   AgentTaskType,
   AuditLogDto,
+  ConnectionTestResult,
   DatabaseEngine,
   MigrationExecutionMode,
   MigrationProgressEvent,
@@ -30,6 +31,7 @@ export interface StoredConnection {
   readonly optionsJson: string | null;
   readonly lastTestOk: boolean | null;
   readonly lastTestedAt: string | null;
+  readonly lastTestResultJson: string | null;
   readonly lastSchemaJson: string | null;
   readonly lastInspectedAt: string | null;
   readonly createdAt: string;
@@ -111,6 +113,7 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
         options_json TEXT,
         last_test_ok INTEGER,
         last_tested_at TEXT,
+        last_test_result_json TEXT,
         last_schema_json TEXT,
         last_inspected_at TEXT,
         created_at TEXT NOT NULL,
@@ -169,6 +172,13 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Backward-compatible migration for existing local SQLite dev databases
+    const connColumns = db.prepare('PRAGMA table_info(connections)').all() as { name: string }[];
+    if (!connColumns.some((c) => c.name === 'last_test_result_json')) {
+      db.exec('ALTER TABLE connections ADD COLUMN last_test_result_json TEXT');
+    }
+
     this.db = db;
   }
 
@@ -288,12 +298,12 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
     return Number(res.changes) > 0;
   }
 
-  public updateConnectionTestResult(id: string, ok: boolean): void {
+  public updateConnectionTestResult(id: string, result: ConnectionTestResult): void {
     const db = this.ensureDb();
     const now = new Date().toISOString();
     db.prepare(
-      'UPDATE connections SET last_test_ok = ?, last_tested_at = ?, updated_at = ? WHERE id = ?',
-    ).run(ok ? 1 : 0, now, now, id);
+      'UPDATE connections SET last_test_ok = ?, last_tested_at = ?, last_test_result_json = ?, updated_at = ? WHERE id = ?',
+    ).run(result.ok ? 1 : 0, now, JSON.stringify(result), now, id);
   }
 
   public updateConnectionSchema(id: string, schema: NormalizedSchema): void {
@@ -592,6 +602,7 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
       optionsJson: r.options_json ? String(r.options_json) : null,
       lastTestOk: r.last_test_ok === null || r.last_test_ok === undefined ? null : Number(r.last_test_ok) === 1,
       lastTestedAt: r.last_tested_at ? String(r.last_tested_at) : null,
+      lastTestResultJson: r.last_test_result_json ? String(r.last_test_result_json) : null,
       lastSchemaJson: r.last_schema_json ? String(r.last_schema_json) : null,
       lastInspectedAt: r.last_inspected_at ? String(r.last_inspected_at) : null,
       createdAt: String(r.created_at),
