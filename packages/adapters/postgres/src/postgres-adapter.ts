@@ -89,7 +89,7 @@ SELECT
   END AS numeric_scale,
   CASE
     WHEN COALESCE(bt.typtype, t.typtype) = 'e' THEN (
-      SELECT array_agg(e.enumlabel ORDER BY e.enumsortorder)
+      SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
       FROM pg_catalog.pg_enum e
       WHERE e.enumtypid = COALESCE(bt.oid, t.oid)
     )

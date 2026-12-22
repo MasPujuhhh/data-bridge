@@ -32,7 +32,7 @@ export interface PgColumnRow {
   char_max_length: number | null;
   numeric_precision: number | null;
   numeric_scale: number | null;
-  enum_values: string[] | null;
+  enum_values: string[] | string | null;
 }
 
 export interface PgConstraintColumnRow {
@@ -174,6 +174,52 @@ export function isPgAutoIncrement(identityMode: string, columnDefault: string | 
   return false;
 }
 
+export function parsePgArray(raw: string[] | string | null | undefined): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((v) => String(v));
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return trimmed.length > 0 ? [trimmed] : [];
+  }
+  const inner = trimmed.slice(1, -1);
+  if (inner.length === 0) return [];
+
+  const values: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    if (inner[i] === '"') {
+      i++;
+      let val = '';
+      while (i < inner.length) {
+        if (inner[i] === '\\' && i + 1 < inner.length) {
+          val += inner[i + 1];
+          i += 2;
+          continue;
+        }
+        if (inner[i] === '"') {
+          i++;
+          break;
+        }
+        val += inner[i];
+        i++;
+      }
+      values.push(val);
+      if (inner[i] === ',') i++;
+    } else {
+      const nextComma = inner.indexOf(',', i);
+      if (nextComma === -1) {
+        values.push(inner.slice(i));
+        break;
+      }
+      values.push(inner.slice(i, nextComma));
+      i = nextComma + 1;
+    }
+  }
+  return values;
+}
+
 function tableKey(schema: string, table: string): string {
   return `${schema}\0${table}`;
 }
@@ -196,6 +242,7 @@ export function assemblePgTables(params: {
     const key = tableKey(row.schema_name, row.table_name);
     if (!includedKeys.has(key)) continue;
 
+    const enumValues = parsePgArray(row.enum_values);
     const list = columnsByTable.get(key) ?? [];
     list.push({
       name: row.column_name,
@@ -210,7 +257,7 @@ export function assemblePgTables(params: {
         ? { numericPrecision: Number(row.numeric_precision) }
         : {}),
       ...(row.numeric_scale !== null ? { numericScale: Number(row.numeric_scale) } : {}),
-      ...(row.enum_values && row.enum_values.length > 0 ? { enumValues: row.enum_values } : {}),
+      ...(enumValues.length > 0 ? { enumValues } : {}),
     });
     columnsByTable.set(key, list);
   }

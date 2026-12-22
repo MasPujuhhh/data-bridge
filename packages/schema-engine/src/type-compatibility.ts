@@ -248,14 +248,13 @@ export function findMissingEnumValues(
   source: ColumnSchema,
   target: ColumnSchema,
 ): string[] {
-  if (!source.enumValues || source.enumValues.length === 0) {
+  const srcVals = Array.isArray(source.enumValues) ? source.enumValues : [];
+  const tgtVals = Array.isArray(target.enumValues) ? target.enumValues : [];
+  if (srcVals.length === 0 || tgtVals.length === 0) {
     return [];
   }
-  if (!target.enumValues || target.enumValues.length === 0) {
-    return [];
-  }
-  const targetSet = new Set(target.enumValues);
-  return source.enumValues.filter((val) => !targetSet.has(val));
+  const targetSet = new Set(tgtVals);
+  return srcVals.filter((val) => !targetSet.has(val));
 }
 
 export function isLengthTruncated(source: ColumnSchema, target: ColumnSchema): boolean {

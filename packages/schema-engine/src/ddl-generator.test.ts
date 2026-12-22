@@ -126,4 +126,31 @@ describe('generateTargetDdl', () => {
     expect(ddl.postDataForeignKeyStatements).toHaveLength(0);
     expect(ddl.warnings.some((w) => w.includes('fk_messages_user'))).toBe(true);
   });
+
+  it('handles legacy PostgreSQL name[] literal strings in enumValues defensively', () => {
+    const legacyEnumSchema: NormalizedSchema = {
+      ...sampleSchema,
+      tables: [
+        {
+          ...sampleSchema.tables[0]!,
+          columns: sampleSchema.tables[0]!.columns.map((c) =>
+            c.name === 'role'
+              ? { ...c, enumValues: '{ADMIN,MEMBER,"SUPER,ADMIN"}' as unknown as string[] }
+              : c,
+          ),
+        },
+      ],
+    };
+
+    const ddl = generateTargetDdl(legacyEnumSchema, {
+      targetEngine: 'postgres',
+      targetSchema: 'public',
+    });
+
+    expect(
+      ddl.preDataStatements.some((s) =>
+        s.includes("AS ENUM ('ADMIN', 'MEMBER', 'SUPER,ADMIN')"),
+      ),
+    ).toBe(true);
+  });
 });

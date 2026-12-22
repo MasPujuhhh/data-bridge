@@ -26,6 +26,50 @@ function escapeSqlLiteral(val: string): string {
   return `'${val.replace(/'/g, "''")}'`;
 }
 
+function normalizeEnumValues(raw: readonly string[] | string | undefined): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map((v) => String(v));
+  if (typeof raw !== 'string') return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    const inner = trimmed.slice(1, -1);
+    if (!inner) return [];
+    const values: string[] = [];
+    let i = 0;
+    while (i < inner.length) {
+      if (inner[i] === '"') {
+        i++;
+        let val = '';
+        while (i < inner.length) {
+          if (inner[i] === '\\' && i + 1 < inner.length) {
+            val += inner[i + 1];
+            i += 2;
+            continue;
+          }
+          if (inner[i] === '"') {
+            i++;
+            break;
+          }
+          val += inner[i];
+          i++;
+        }
+        values.push(val);
+        if (inner[i] === ',') i++;
+      } else {
+        const nextComma = inner.indexOf(',', i);
+        if (nextComma === -1) {
+          values.push(inner.slice(i));
+          break;
+        }
+        values.push(inner.slice(i, nextComma));
+        i = nextComma + 1;
+      }
+    }
+    return values;
+  }
+  return trimmed.length > 0 ? [trimmed] : [];
+}
+
 function shouldKeepTable(
   table: TableSchema,
   includeTables?: readonly string[],
@@ -52,13 +96,15 @@ function mapColumnTypeForTarget(
 ): { sqlType: string; pgEnumDef?: { typeName: string; values: readonly string[] } } {
   const isMySqlTarget = targetEngine === 'mysql' || targetEngine === 'mariadb';
 
+  const enumValues = normalizeEnumValues(col.enumValues as readonly string[] | string | undefined);
+
   // Preserve native PostgreSQL array/custom types when cloning Postgres -> Postgres
   if (sourceEngine === 'postgres' && targetEngine === 'postgres') {
-    if (col.normalizedType === 'enum' && col.enumValues && col.enumValues.length > 0) {
+    if (col.normalizedType === 'enum' && enumValues.length > 0) {
       const typeName = `${tableName}_${col.name}_enum`;
       return {
         sqlType: `${quoteIdent('postgres', targetSchema)}.${quoteIdent('postgres', typeName)}`,
-        pgEnumDef: { typeName, values: col.enumValues },
+        pgEnumDef: { typeName, values: enumValues },
       };
     }
     if (col.normalizedType === 'array') {
@@ -103,15 +149,15 @@ function mapColumnTypeForTarget(
     case 'binary':
       return { sqlType: isMySqlTarget ? 'LONGBLOB' : 'BYTEA' };
     case 'enum': {
-      if (col.enumValues && col.enumValues.length > 0) {
+      if (enumValues.length > 0) {
         if (isMySqlTarget) {
-          const vals = col.enumValues.map(escapeSqlLiteral).join(', ');
+          const vals = enumValues.map(escapeSqlLiteral).join(', ');
           return { sqlType: `ENUM(${vals})` };
         }
         const typeName = `${tableName}_${col.name}_enum`;
         return {
           sqlType: `${quoteIdent('postgres', targetSchema)}.${quoteIdent('postgres', typeName)}`,
-          pgEnumDef: { typeName, values: col.enumValues },
+          pgEnumDef: { typeName, values: enumValues },
         };
       }
       return { sqlType: 'TEXT' };
