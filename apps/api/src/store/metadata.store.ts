@@ -7,6 +7,7 @@ import type {
   AgentTaskStatus,
   AgentTaskType,
   AuditLogDto,
+  CloneOptions,
   ConnectionTestResult,
   DatabaseEngine,
   MigrationExecutionMode,
@@ -15,6 +16,7 @@ import type {
   MigrationRunDto,
   NormalizedSchema,
   ProjectDto,
+  SchemaMappingConfig,
 } from '@databridge/contracts';
 
 export interface StoredConnection {
@@ -686,6 +688,21 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
   }
 
   private mapMigrationRun(r: Record<string, unknown>): MigrationRunDto {
+    let mapping: SchemaMappingConfig | null = null;
+    let cloneOptions: CloneOptions | null = null;
+    if (r.mapping_json) {
+      try {
+        const parsed = JSON.parse(String(r.mapping_json)) as Record<string, unknown>;
+        if (parsed && Array.isArray(parsed.tables)) {
+          mapping = parsed as unknown as SchemaMappingConfig;
+        } else if (parsed && parsed.cloneOptions && typeof parsed.cloneOptions === 'object') {
+          cloneOptions = parsed.cloneOptions as CloneOptions;
+        }
+      } catch {
+        // Ignore malformed legacy JSON
+      }
+    }
+
     return {
       id: String(r.id),
       projectId: String(r.project_id),
@@ -696,6 +713,8 @@ export class MetadataStore implements OnModuleInit, OnModuleDestroy {
       batchSize: Number(r.batch_size),
       status: String(r.status) as AgentTaskStatus,
       taskId: r.task_id ? String(r.task_id) : null,
+      mapping,
+      cloneOptions,
       latestProgress: r.latest_progress_json
         ? (JSON.parse(String(r.latest_progress_json)) as MigrationProgressEvent)
         : null,

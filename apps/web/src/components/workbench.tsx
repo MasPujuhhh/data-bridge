@@ -50,6 +50,14 @@ export function DataBridgeWorkbench() {
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [selectedTableName, setSelectedTableName] = useState<string | null>(null);
   const [cloneSeedSourceId, setCloneSeedSourceId] = useState<string | undefined>(undefined);
+  const [restoredMapperRun, setRestoredMapperRun] = useState<{
+    run: MigrationRunDto;
+    version: number;
+  } | null>(null);
+  const [restoredCloneRun, setRestoredCloneRun] = useState<{
+    run: MigrationRunDto;
+    version: number;
+  } | null>(null);
 
   // Modals
   const [connModalOpen, setConnModalOpen] = useState(false);
@@ -416,7 +424,7 @@ export function DataBridgeWorkbench() {
         />
 
         <main className="flex-1 overflow-hidden bg-[#0d1117]">
-          {activeTab === 'explorer' && (
+          <div className={activeTab === 'explorer' ? 'h-full' : 'hidden'}>
             <ExplorerView
               connection={selectedConnection}
               schema={selectedSchema}
@@ -442,14 +450,15 @@ export function DataBridgeWorkbench() {
               }}
               onOpenMapper={() => setActiveTab('mapper')}
             />
-          )}
+          </div>
 
-          {activeTab === 'clone' && (
+          <div className={activeTab === 'clone' ? 'h-full' : 'hidden'}>
             <CloneView
               projectId={selectedProjectId}
               connections={connections}
               schemasByConnId={schemasByConnId}
               initialSourceConnId={cloneSeedSourceId}
+              restoredCloneRun={restoredCloneRun}
               onLoadSchema={loadCachedSchema}
               onCloneDispatched={async (msg) => {
                 await refreshData();
@@ -457,12 +466,13 @@ export function DataBridgeWorkbench() {
                 showToast(msg, 'success');
               }}
             />
-          )}
+          </div>
 
-          {activeTab === 'mapper' && (
+          <div className={activeTab === 'mapper' ? 'h-full' : 'hidden'}>
             <MapperView
               projectId={selectedProjectId}
               connections={connections}
+              restoredRun={restoredMapperRun}
               onLoadSchema={loadCachedSchema}
               onMigrationDispatched={async (msg) => {
                 await refreshData();
@@ -470,9 +480,22 @@ export function DataBridgeWorkbench() {
                 showToast(msg, 'success');
               }}
             />
-          )}
+          </div>
 
-          {activeTab === 'runs' && <RunsView runs={runs} auditLogs={auditLogs} />}
+          <div className={activeTab === 'runs' ? 'h-full' : 'hidden'}>
+            <RunsView
+              runs={runs}
+              auditLogs={auditLogs}
+              onRestoreMigrationRun={(run) => {
+                setRestoredMapperRun({ run, version: Date.now() });
+                setActiveTab('mapper');
+              }}
+              onRestoreCloneRun={(run) => {
+                setRestoredCloneRun({ run, version: Date.now() });
+                setActiveTab('clone');
+              }}
+            />
+          </div>
         </main>
       </div>
 

@@ -24,6 +24,7 @@ interface CloneViewProps {
   connections: ConnectionSummaryDto[];
   schemasByConnId: Record<string, NormalizedSchema>;
   initialSourceConnId?: string;
+  restoredCloneRun?: { run: import('@databridge/contracts').MigrationRunDto; version: number } | null;
   onLoadSchema: (connId: string) => Promise<NormalizedSchema | null>;
   onCloneDispatched: (message: string) => Promise<void>;
 }
@@ -33,6 +34,7 @@ export function CloneView({
   connections,
   schemasByConnId,
   initialSourceConnId,
+  restoredCloneRun,
   onLoadSchema,
   onCloneDispatched,
 }: CloneViewProps) {
@@ -59,6 +61,24 @@ export function CloneView({
       setSourceConnId(initialSourceConnId);
     }
   }, [initialSourceConnId]);
+
+  useEffect(() => {
+    if (!restoredCloneRun?.run.cloneOptions) return;
+    const { run } = restoredCloneRun;
+    const opts = run.cloneOptions!;
+    setSourceConnId(run.sourceConnectionId);
+    setTargetConnId(run.targetConnectionId);
+    setMode(opts.mode);
+    setTargetSchema(opts.targetSchema ?? '');
+    setIncludeForeignKeys(opts.includeForeignKeys !== false);
+    setIncludeIndexes(opts.includeIndexes !== false);
+    setBatchSize(opts.batchSize ?? run.batchSize ?? 500);
+    if (opts.includeTables && opts.includeTables.length > 0) {
+      setSelectedTables([...opts.includeTables]);
+    }
+    setDdlPreview(null);
+    setConfirmExecute(false);
+  }, [restoredCloneRun]);
 
   const sourceSchema = sourceConnId ? schemasByConnId[sourceConnId] ?? null : null;
 

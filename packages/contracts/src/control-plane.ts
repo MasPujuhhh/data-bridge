@@ -152,6 +152,8 @@ export interface MigrationRunDto {
   readonly batchSize: number;
   readonly status: AgentTaskStatus;
   readonly taskId: string | null;
+  readonly mapping?: SchemaMappingConfig | null;
+  readonly cloneOptions?: CloneOptions | null;
   readonly latestProgress: MigrationProgressEvent | null;
   readonly report: MigrationReport | null;
   readonly error: string | null;

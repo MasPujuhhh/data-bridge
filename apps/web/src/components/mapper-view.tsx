@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   GitBranch,
+  History,
   Loader2,
   Play,
   Plus,
@@ -19,6 +20,7 @@ import type {
   ConnectionSummaryDto,
   MergeMatchingStrategy,
   MigrationExecutionMode,
+  MigrationRunDto,
   NormalizedSchema,
   SchemaMappingConfig,
   TableMappingRule,
@@ -75,6 +77,7 @@ const CONFLICT_POLICIES: readonly ConflictResolutionPolicy[] = [
 interface MapperViewProps {
   projectId: string;
   connections: ConnectionSummaryDto[];
+  restoredRun?: { run: MigrationRunDto; version: number } | null;
   onLoadSchema: (connId: string) => Promise<NormalizedSchema | null>;
   onMigrationDispatched: (message: string) => Promise<void>;
 }
@@ -82,12 +85,14 @@ interface MapperViewProps {
 export function MapperView({
   projectId,
   connections,
+  restoredRun,
   onLoadSchema,
   onMigrationDispatched,
 }: MapperViewProps) {
   const [modeSource, setModeSource] = useState<'live' | 'sample'>('live');
   const [sourceConnId, setSourceConnId] = useState('');
   const [targetConnId, setTargetConnId] = useState('');
+  const [restoredBanner, setRestoredBanner] = useState<string | null>(null);
 
   const [sourceSchema, setSourceSchema] = useState<NormalizedSchema | null>(null);
   const [targetSchema, setTargetSchema] = useState<NormalizedSchema | null>(null);
@@ -104,10 +109,75 @@ export function MapperView({
   const [dispatching, setDispatching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Restore saved mapping config when user clicks "Edit Mapping & Re-run" from Runs & Logs
+  useEffect(() => {
+    if (!restoredRun?.run.mapping) return;
+    const { run } = restoredRun;
+    let cancelled = false;
+
+    const loadRestored = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [src, tgt] = await Promise.all([
+          onLoadSchema(run.sourceConnectionId),
+          onLoadSchema(run.targetConnectionId),
+        ]);
+        if (cancelled) return;
+        if (!src || !tgt) {
+          setError(
+            'Could not load inspected schemas for this run. Make sure both connections are still inspected.',
+          );
+          return;
+        }
+        setModeSource('live');
+        setSourceConnId(run.sourceConnectionId);
+        setTargetConnId(run.targetConnectionId);
+        setSourceSchema(src);
+        setTargetSchema(tgt);
+        setMapping(run.mapping!);
+        setExecutionMode(run.mode);
+        setBatchSize(run.batchSize);
+        setRunName(run.name);
+        setConfirmExecute(false);
+        setAddTargetColChoice('');
+
+        // Auto-select the first table that had a failed row so the user lands right on the problem!
+        const failedTable = run.report?.execution.tables.find((t) => t.rowsFailed > 0);
+        if (failedTable) {
+          const idx = run.mapping!.tables.findIndex(
+            (t) =>
+              `${t.targetSchema}.${t.targetTable}` === failedTable.targetTable ||
+              t.targetTable === failedTable.targetTable,
+          );
+          setSelectedTableIndex(idx >= 0 ? idx : 0);
+        } else {
+          setSelectedTableIndex(0);
+        }
+
+        setRestoredBanner(
+          `Restored saved mapping from "${run.name}" (${new Date(run.createdAt).toLocaleTimeString()}). Edit and re-run without starting over.`,
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    void loadRestored();
+    return () => {
+      cancelled = true;
+    };
+  }, [restoredRun, onLoadSchema]);
+
   const handleLoadLive = async () => {
     if (!sourceConnId || !targetConnId) return;
     setLoading(true);
     setError(null);
+    setRestoredBanner(null);
     try {
       const [src, tgt] = await Promise.all([
         onLoadSchema(sourceConnId),
@@ -398,6 +468,22 @@ export function MapperView({
           </div>
         )}
       </div>
+
+      {restoredBanner && (
+        <div className="flex items-center justify-between border-b border-blue-500/30 bg-blue-500/10 px-5 py-2 text-xs text-blue-200">
+          <span className="flex items-center gap-2">
+            <History className="h-3.5 w-3.5 text-blue-400" />
+            {restoredBanner}
+          </span>
+          <button
+            type="button"
+            onClick={() => setRestoredBanner(null)}
+            className="cursor-pointer text-[11px] text-blue-300 hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-200">
