@@ -408,6 +408,51 @@ export function MapperView({
     }
   };
 
+  const applyMergeByPkToAll = () => {
+    if (!targetSchema) return;
+    setMapping((prev) => ({
+      ...prev,
+      tables: prev.tables.map((t) => {
+        const tgt = targetSchema.tables.find(
+          (tbl) => tbl.schema === t.targetSchema && tbl.name === t.targetTable,
+        );
+        const pkCols = tgt?.primaryKey?.columns ?? [];
+        if (pkCols.length === 0) return t;
+        return {
+          ...t,
+          mergePolicy: {
+            strategy: 'primary_key',
+            matchColumns: [...pkCols],
+            conflictPolicy: 'preserve_destination',
+            missingRecordPolicy: 'insert',
+          },
+        };
+      }),
+    }));
+  };
+
+  const resetMergeAllToInsert = () => {
+    setMapping((prev) => ({
+      ...prev,
+      tables: prev.tables.map((t) => ({
+        ...t,
+        mergePolicy: {
+          strategy: 'none',
+          matchColumns: [],
+          conflictPolicy: 'preserve_destination',
+          missingRecordPolicy: 'insert',
+        },
+      })),
+    }));
+  };
+
+  const setAllTablesEnabled = (enabled: boolean) => {
+    setMapping((prev) => ({
+      ...prev,
+      tables: prev.tables.map((t) => ({ ...t, ignore: !enabled })),
+    }));
+  };
+
   const mergeStrategy = activeTable?.mergePolicy?.strategy ?? 'none';
 
   return (
@@ -517,9 +562,51 @@ export function MapperView({
         <div className="grid flex-1 grid-cols-1 overflow-hidden lg:grid-cols-12">
           {/* Left Table Mapping List */}
           <div className="flex flex-col overflow-hidden border-b border-[#2a323d] bg-[#161b22] lg:col-span-3 lg:border-b-0 lg:border-r">
-            <div className="border-b border-[#2a323d] px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#8b949e]">
-              Mapped Tables ({mapping.tables.length})
+            <div className="flex items-center justify-between border-b border-[#2a323d] px-3 py-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8b949e]">
+                Mapped Tables ({mapping.tables.filter((t) => !t.ignore).length}/
+                {mapping.tables.length})
+              </span>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setAllTablesEnabled(true)}
+                  className="cursor-pointer text-blue-400 hover:underline"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAllTablesEnabled(false)}
+                  className="cursor-pointer text-[#8b949e] hover:underline"
+                >
+                  None
+                </button>
+              </div>
             </div>
+
+            {/* Bulk Merge Policy Quick Bar (prevents duplicate key errors on re-runs!) */}
+            <div className="flex items-center gap-1.5 border-b border-[#2a323d] bg-[#0d1117]/70 px-2.5 py-2">
+              <Button
+                variant="secondary"
+                size="xs"
+                className="flex-1 text-[11px]"
+                onClick={applyMergeByPkToAll}
+                title="Set ALL tables with a Primary Key to match existing rows by PK and skip duplicates (preserve_destination)"
+              >
+                Merge All by PK (Skip Existing)
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-[11px]"
+                onClick={resetMergeAllToInsert}
+                title="Reset all tables to insert-only (strategy = none)"
+              >
+                Reset
+              </Button>
+            </div>
+
             <div className="flex-1 overflow-y-auto p-1.5">
               {mapping.tables.map((tbl, idx) => {
                 const active = idx === selectedTableIndex;
@@ -528,6 +615,7 @@ export function MapperView({
                 const errCount =
                   (errorsByTableKey.get(tgtKey) ?? 0) +
                   (srcKey !== tgtKey ? errorsByTableKey.get(srcKey) ?? 0 : 0);
+                const hasMerge = Boolean(tbl.mergePolicy && tbl.mergePolicy.strategy !== 'none');
 
                 return (
                   <div
@@ -563,6 +651,14 @@ export function MapperView({
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {!tbl.ignore && hasMerge && (
+                        <span
+                          className="rounded border border-blue-500/35 bg-blue-500/10 px-1 py-0.5 font-mono text-[9px] text-blue-300"
+                          title={`Merge: ${tbl.mergePolicy?.strategy}`}
+                        >
+                          MERGE
+                        </span>
+                      )}
                       {!tbl.ignore && errCount > 0 ? (
                         <Badge variant="danger">{errCount}</Badge>
                       ) : !tbl.ignore ? (
