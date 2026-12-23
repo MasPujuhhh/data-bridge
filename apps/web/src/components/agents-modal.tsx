@@ -28,6 +28,7 @@ export function AgentsProjectsModal({
   const [section, setSection] = useState<'agents' | 'projects'>('agents');
   const [newAgentName, setNewAgentName] = useState('');
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [shellMode, setShellMode] = useState<'powershell' | 'bash'>('powershell');
   const [copied, setCopied] = useState(false);
 
   const [newProjectName, setNewProjectName] = useState('');
@@ -36,7 +37,9 @@ export function AgentsProjectsModal({
   const [error, setError] = useState<string | null>(null);
 
   const agentCommand = issuedToken
-    ? `pnpm --filter @databridge/agent start -- worker --api-url ${API_BASE_URL} --token ${issuedToken}`
+    ? shellMode === 'powershell'
+      ? `$env:DATABRIDGE_AGENT_TOKEN="${issuedToken}"; pnpm --filter @databridge/agent start -- worker --api-url ${API_BASE_URL}`
+      : `DATABRIDGE_AGENT_TOKEN="${issuedToken}" pnpm --filter @databridge/agent start -- worker --api-url ${API_BASE_URL}`
     : '';
 
   const handleRegisterAgent = async () => {
@@ -142,15 +145,39 @@ export function AgentsProjectsModal({
 
             {issuedToken && (
               <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs">
-                <div className="mb-1.5 flex items-center justify-between">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
                     <Terminal className="h-3.5 w-3.5" />
-                    Agent Token Issued (copy &amp; run in terminal — shown once)
+                    Agent Token Issued (shown once — run in terminal)
                   </span>
-                  <Button variant="secondary" size="xs" onClick={copyCommand}>
-                    {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                    {copied ? 'Copied' : 'Copy Command'}
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex rounded border border-[#303845] bg-[#0d1117] p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setShellMode('powershell')}
+                        className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                          shellMode === 'powershell'
+                            ? 'bg-[#21262d] text-[#e6edf3]'
+                            : 'text-[#8b949e]'
+                        }`}
+                      >
+                        PowerShell
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShellMode('bash')}
+                        className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                          shellMode === 'bash' ? 'bg-[#21262d] text-[#e6edf3]' : 'text-[#8b949e]'
+                        }`}
+                      >
+                        Bash
+                      </button>
+                    </div>
+                    <Button variant="secondary" size="xs" onClick={copyCommand}>
+                      {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                      {copied ? 'Copied' : 'Copy Command'}
+                    </Button>
+                  </div>
                 </div>
                 <pre className="overflow-x-auto rounded bg-[#0d1117] p-2.5 font-mono text-[11px] text-emerald-200">
                   {agentCommand}
