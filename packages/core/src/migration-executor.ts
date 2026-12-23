@@ -121,6 +121,38 @@ function validateTargetValue(
   return null;
 }
 
+/**
+ * Serializes JS values cleanly for target JSON/JSONB columns so native DB drivers
+ * (especially node-postgres `pg`, which encodes JS Arrays as PostgreSQL array literals `{...}`
+ * instead of JSON arrays `[...]`) always receive valid JSON syntax.
+ */
+function normalizeTargetValueForWrite(
+  value: unknown,
+  colSchema: ColumnSchema | undefined,
+): unknown {
+  if (value === null || value === undefined || !colSchema) {
+    return value;
+  }
+
+  if (colSchema.normalizedType === 'json') {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        try {
+          JSON.parse(trimmed);
+          return value;
+        } catch {
+          // Plain string decoded from a JSON string literal (e.g. "hello") — re-encode as JSON string
+        }
+      }
+      return JSON.stringify(value);
+    }
+    return JSON.stringify(value);
+  }
+
+  return value;
+}
+
 function extractSourceKey(
   row: RowRecord,
   keyColumns: readonly string[],
@@ -603,7 +635,10 @@ export class MigrationExecutor {
             break;
           }
 
-          targetRow[colRule.targetColumn] = transformedValue;
+          targetRow[colRule.targetColumn] = normalizeTargetValueForWrite(
+            transformedValue,
+            step.targetColumnSchemas[colRule.targetColumn],
+          );
         }
 
         if (rowFailed) {

@@ -265,4 +265,100 @@ describe('MigrationExecutor', () => {
     expect(result.totals.rowsWritten).toBe(2);
     expect(target.writtenBatches).toHaveLength(1);
   });
+
+  it('serializes JS arrays, objects, and plain strings safely for target JSON columns', async () => {
+    const rows: RowRecord[] = [
+      { id: 1, layout: [{ seat: 1 }, { seat: 2 }], meta: { floor: 1 }, note_json: 'plain-text' },
+      { id: 2, layout: null, meta: '{"already":"json"}', note_json: '' },
+    ];
+    const source = createMemoryAdapter(rows);
+    const target = createMemoryAdapter([]);
+    const executor = new MigrationExecutor();
+
+    const jsonPlan: MigrationPlan = {
+      planId: 'plan-json-1',
+      mode: 'execute',
+      batchSize: 10,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      canExecute: true,
+      blockingErrors: [],
+      warnings: [],
+      steps: [
+        {
+          order: 1,
+          sourceSchema: 'public',
+          sourceTable: 'ms_tables',
+          targetSchema: 'public',
+          targetTable: 'ms_tables',
+          paginationStrategy: 'keyset',
+          keyColumns: ['id'],
+          sourceColumnsToRead: ['id', 'layout', 'meta', 'note_json'],
+          targetColumns: ['id', 'layout', 'meta', 'note_json'],
+          columnMappings: [
+            { sourceColumns: ['id'], targetColumn: 'id' },
+            { sourceColumns: ['layout'], targetColumn: 'layout' },
+            { sourceColumns: ['meta'], targetColumn: 'meta' },
+            { sourceColumns: ['note_json'], targetColumn: 'note_json' },
+          ],
+          targetColumnSchemas: {
+            id: {
+              name: 'id',
+              ordinalPosition: 1,
+              rawType: 'integer',
+              normalizedType: 'integer',
+              nullable: false,
+              defaultValue: null,
+              isAutoIncrement: false,
+            },
+            layout: {
+              name: 'layout',
+              ordinalPosition: 2,
+              rawType: 'json',
+              normalizedType: 'json',
+              nullable: true,
+              defaultValue: null,
+              isAutoIncrement: false,
+            },
+            meta: {
+              name: 'meta',
+              ordinalPosition: 3,
+              rawType: 'jsonb',
+              normalizedType: 'json',
+              nullable: true,
+              defaultValue: null,
+              isAutoIncrement: false,
+            },
+            note_json: {
+              name: 'note_json',
+              ordinalPosition: 4,
+              rawType: 'json',
+              normalizedType: 'json',
+              nullable: true,
+              defaultValue: null,
+              isAutoIncrement: false,
+            },
+          },
+          estimatedRowCount: 2,
+          warnings: [],
+        },
+      ],
+    };
+
+    const result = await executor.execute(jsonPlan, source.adapter, target.adapter);
+    expect(result.status).toBe('completed');
+    expect(target.writtenBatches[0]).toEqual([
+      {
+        id: 1,
+        layout: '[{"seat":1},{"seat":2}]',
+        meta: '{"floor":1}',
+        note_json: '"plain-text"',
+      },
+      {
+        id: 2,
+        layout: null,
+        meta: '{"already":"json"}',
+        note_json: '""',
+      },
+    ]);
+  });
 });
