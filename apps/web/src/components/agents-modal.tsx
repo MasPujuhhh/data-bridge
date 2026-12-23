@@ -36,7 +36,7 @@ export function AgentsProjectsModal({
   const [error, setError] = useState<string | null>(null);
 
   const agentCommand = issuedToken
-    ? `pnpm --filter @databridge/agent start -- agent --api-url ${API_BASE_URL} --token ${issuedToken}`
+    ? `pnpm --filter @databridge/agent start -- worker --api-url ${API_BASE_URL} --token ${issuedToken}`
     : '';
 
   const handleRegisterAgent = async () => {
